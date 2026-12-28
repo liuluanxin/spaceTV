@@ -1,20 +1,94 @@
 package com.spacetv.app
 
+import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
 import androidx.activity.OnBackPressedCallback
 
 class MainActivity : TauriActivity() {
   private var playbackLandscape = false
+  private var playbackPortrait = false
   private var handlingBack = false
+  private var lightTheme = false
+  private var pendingExport: String? = null
+  private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    val content = pendingExport
+    pendingExport = null
+    if (uri != null && content != null) {
+      try {
+        contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.addJavascriptInterface(NativeBridge(), "SpaceTVNative")
+  }
+
+  inner class NativeBridge {
+    @JavascriptInterface
+    fun openExternal(url: String): Boolean {
+      val uri = Uri.parse(url)
+      if (uri.scheme != "https" && uri.scheme != "http") return false
+      return try {
+        startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+    @JavascriptInterface
+    fun saveTextFile(fileName: String, content: String): String {
+      val safeName = File(fileName).name.ifEmpty { "spacetv.json" }
+      return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+            put(MediaStore.Downloads.MIME_TYPE, "application/json")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+          }
+          val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
+          contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) } ?: return ""
+          "downloads"
+        } else {
+          runOnUiThread {
+            pendingExport = content
+            exportLauncher.launch(safeName)
+          }
+          "picker"
+        }
+      } catch (_: Exception) {
+        ""
+      }
+    }
+
+    @JavascriptInterface
+    fun setLightTheme(light: Boolean) {
+      runOnUiThread {
+        lightTheme = light
+        applySystemBarsForCurrentMode()
+      }
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -53,8 +127,9 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
-    if (playbackLandscape) {
+    if (playbackLandscape || playbackPortrait) {
       playbackLandscape = false
+      playbackPortrait = false
       requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
     super.onDestroy()
@@ -63,6 +138,7 @@ class MainActivity : TauriActivity() {
   fun setPlaybackLandscape(landscape: Boolean) {
     runOnUiThread {
       playbackLandscape = landscape
+      playbackPortrait = false
       requestedOrientation = if (landscape) {
         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
       } else {
@@ -70,7 +146,7 @@ class MainActivity : TauriActivity() {
       }
       if (!landscape) {
         window.decorView.postDelayed({
-          if (!playbackLandscape) {
+          if (!playbackLandscape && !playbackPortrait) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
           }
         }, 600)
@@ -81,11 +157,22 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  fun setPlaybackPortrait() {
+    runOnUiThread {
+      playbackLandscape = false
+      playbackPortrait = true
+      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+      window.decorView.post {
+        applySystemBarsForCurrentMode()
+      }
+    }
+  }
+
   private fun dispatchAppBack() {
     if (handlingBack) return
     handlingBack = true
 
-    if (playbackLandscape) {
+    if (playbackLandscape || playbackPortrait) {
       exitLandscapePlayback()
       handlingBack = false
       return
@@ -134,10 +221,25 @@ class MainActivity : TauriActivity() {
   }
 
   private fun applySystemBarsForCurrentMode() {
-    if (playbackLandscape) {
+    if (playbackLandscape || playbackPortrait) {
       hideSystemBars()
     } else {
       showSystemBars()
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun applySystemBarColors() {
+    val color = if (lightTheme) Color.rgb(242, 242, 244) else Color.rgb(18, 18, 20)
+    window.statusBarColor = color
+    window.navigationBarColor = if (lightTheme && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) Color.BLACK else color
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+      window.insetsController?.setSystemBarsAppearance(if (lightTheme) mask else 0, mask)
+    } else if (lightTheme) {
+      var flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+      window.decorView.systemUiVisibility = flags
     }
   }
 
@@ -151,6 +253,7 @@ class MainActivity : TauriActivity() {
       @Suppress("DEPRECATION")
       window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
     }
+    applySystemBarColors()
   }
 
   private fun hideSystemBars() {

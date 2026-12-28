@@ -25,24 +25,7 @@ function hideShortcutHint() {
 }
 
 function showError(message) {
-    // This function assumes hlsPlaybackStarted and errorDisplayedGlobal are accessible from its scope
-    // (i.e., they are global or in a shared outer scope like initPlayer, and showError is defined within/after initPlayer or globally).
-    // These variables (hlsPlaybackStarted, errorDisplayedGlobal, dp) would need to be accessible, e.g. from player_vars.js
-    if (typeof errorDisplayedGlobal !== 'undefined' && errorDisplayedGlobal) {
-        console.log('showError called, but error already displayed (errorDisplayedGlobal=true):', message);
-        return;
-    }
-    if (typeof hlsPlaybackStarted !== 'undefined' && hlsPlaybackStarted && dp && dp.video && dp.video.currentTime > 0.5) {
-        console.log('showError called, but video seems to be playing (hlsPlaybackStarted=true, currentTime > 0.5):', message);
-        return;
-    }
-    
-    console.error('Showing error:', message); 
-    
-    if (typeof errorDisplayedGlobal !== 'undefined') {
-        errorDisplayedGlobal = true; 
-    }
-    
+    console.warn('播放失败:', message);
     document.getElementById('loading').style.display = 'none';
     document.getElementById('error').style.display = 'flex';
     document.getElementById('error-message').textContent = message;
@@ -84,7 +67,6 @@ function updateButtonStates() {
 function renderEpisodes() {
     // Assumes currentEpisodes, episodesReversed, currentEpisodeIndex are globally available (e.g. from player_vars.js)
     // Assumes playEpisode is globally available (e.g. from player_core_logic.js)
-    console.log('[PlayerDebug] renderEpisodes called.');
     const episodesList = document.getElementById('episodesList');
     if (!episodesList) return;
     
@@ -99,12 +81,13 @@ function renderEpisodes() {
     episodesToRender.forEach((episodeUrl, indexInRenderedList) => {
         const realIndex = episodesReversed ? currentEpisodes.length - 1 - indexInRenderedList : indexInRenderedList;
         const isActive = realIndex === currentEpisodeIndex;
+        const label = escapeHtml(getEpisodeLabel({ name: currentEpisodeNames[realIndex] }, realIndex));
         
         html += `
             <button id="episode-${realIndex}" type="button"
                     data-action="playEpisode" data-index="${realIndex}" 
-                    class="px-4 py-2 ${isActive ? 'episode-active' : '!bg-[#222] hover:!bg-[#333] hover:!shadow-none'} !border ${isActive ? '!border-blue-500' : '!border-[#333]'} rounded-lg transition-colors text-center episode-btn">
-                第${realIndex + 1}集
+                    class="px-4 py-2 ${isActive ? 'episode-active' : '!bg-[#222] hover:!bg-[#333] hover:!shadow-none'} !border ${isActive ? '!border-blue-500' : '!border-[#333]'} rounded-lg transition-colors text-center episode-btn truncate" title="${label}">
+                ${label}
             </button>
         `;
     });

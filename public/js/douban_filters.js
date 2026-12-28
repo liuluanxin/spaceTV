@@ -1,645 +1,668 @@
-console.log('douban_filters.js loaded');
-
-// For New API
-const doubanFilterOptions = {
-    contentType: { 
-        paramName: 'tags', 
-        label: '筛选内容',
-        options: ['全部', '电影', '电视剧', '综艺', '动画', '纪录片', '短片']
-    },
-    theme: { 
-        paramName: 'genres', 
-        label: '筛选主题',
-        options: ['全部', '喜剧', '爱情', '动作', '科幻', '动画', '悬疑', '犯罪', '惊悚', '冒险', '音乐', '历史', '奇幻', '恐怖', '战争', '传记', '歌舞', '武侠', '情色', '灾难', '西部', '纪录片', '短片']
-    },
-    region: { 
-        paramName: 'countries', 
-        label: '地区',
-        options: ['全部', '中国大陆', '美国', '香港', '台湾', '日本', '韩国', '英国', '法国', '德国', '意大利', '西班牙', '印度', '泰国', '俄罗斯', '伊朗', '加拿大', '澳大利亚', '爱尔兰', '瑞典', '巴西', '丹麦']
-    },
-    sortBy: { // For New API
-        paramName: 'sort',
-        label: '排序方式',
-        options: [ { name: '按热度排序', value: 'T' }, { name: '按时间排序', value: 'R' }, { name: '按评分排序', value: 'S' } ],
-        defaultValue: 'S' 
-    }
-};
-
-// State for New API filters
-window.currentSearchPageFilters = {
-    tags: '', 
-    genres: '',
-    countries: '',
-    sort: doubanFilterOptions.sortBy.defaultValue, 
-    start: 0,
-    range: '0,10' 
-};
-
-// State for Old API filters
-window.currentOldApiFilters = {
-    selectedContentType: '电影', 
-    selectedTheme: '热门',       
-    selectedRegion: '',      // Region filter is removed, but keep state for consistency
-    apiType: 'movie',        // Will be derived from '电影'
-    apiTag: '电影',          // Base tag for '电影', will be overridden by selectedTheme '热门'
-    sort: 'recommend',       // Default to '综合排序'
+const LIBRARY_DEFAULT_FILTERS = {
+    selectedContentType: '电影',
+    selectedTheme: '热门',
+    selectedRegion: '',
+    apiType: 'movie',
+    apiTag: '电影',
+    sort: 'rank',
     start: 0
 };
+const LIBRARY_TV_GENRES = ['喜剧', '爱情', '动作', '科幻', '动画', '悬疑', '犯罪', '惊悚', '冒险', '音乐', '历史', '奇幻', '恐怖', '战争', '传记', '歌舞', '武侠', '灾难', '西部', '纪录片'];
 
-// User-added tags for the Old API filter
-window.userAddedOldApiTags = [];
-const USER_ADDED_TAGS_STORAGE_KEY = 'doubanUserAddedOldApiTags';
-
-function loadUserAddedOldApiTags() {
-    const storedTags = localStorage.getItem(USER_ADDED_TAGS_STORAGE_KEY);
-    if (storedTags) {
-        try {
-            window.userAddedOldApiTags = JSON.parse(storedTags);
-        } catch (e) {
-            console.error('Error parsing user-added tags:', e);
-            window.userAddedOldApiTags = [];
-        }
-    } else {
-        window.userAddedOldApiTags = [];
-    }
-}
-
-function saveUserAddedOldApiTags() {
-    try {
-        localStorage.setItem(USER_ADDED_TAGS_STORAGE_KEY, JSON.stringify(window.userAddedOldApiTags));
-    } catch (e) {
-        console.error('Error saving user-added tags:', e);
-    }
-}
-// Load tags when script is initialized
-loadUserAddedOldApiTags();
-
-
-window.DOUBAN_FILTER_ITEMS_PER_PAGE = 20; 
+window.currentOldApiFilters = { ...LIBRARY_DEFAULT_FILTERS };
 window.isLoadingSearchPageFilters = false;
 window.noMoreSearchPageFilterItems = false;
-window.allButtonGroups = []; 
 
-function createFilterButton(text, filterKey, filterValue, isActive, clickHandler, isSpecial = false) {
-    const button = document.createElement('button');
-    button.textContent = text;
-    button.dataset.filterKey = filterKey; 
-    button.dataset.filterValue = filterValue; 
-    button.className = `px-3 py-1.5 text-sm font-medium rounded-md border transition-colors duration-200 ${isActive ? 'bg-pink-600 text-white border-pink-500' : (isSpecial ? 'bg-green-600 hover:bg-green-700 text-white border-green-500' : 'bg-gray-700 text-gray-300 border-gray-600 hover:bg-gray-600 hover:text-white')}`;
-    button.onclick = clickHandler;
-    return button;
+function normalizeLibraryFilters(filters) {
+    const next = { ...LIBRARY_DEFAULT_FILTERS, ...filters };
+    const isTv = next.selectedContentType === '电视剧';
+    next.selectedContentType = isTv ? '电视剧' : '电影';
+    next.apiType = isTv ? 'tv' : 'movie';
+    next.apiTag = isTv ? '热门' : '电影';
+    if (!next.selectedTheme || next.selectedTheme === '全部') next.selectedTheme = '热门';
+    return next;
 }
 
-function initDoubanFilterControls(containerId) {
-    const container = containerId ? document.getElementById(containerId) : null;
-    if (container) container.innerHTML = '';
-    window.allButtonGroups = []; 
-
-    const useOnlyOldApi = typeof isDoubanOldApiOnly === 'function' ? isDoubanOldApiOnly() : localStorage.getItem('doubanApiMode') !== 'true';
-
-    if (useOnlyOldApi) {
-        const savedStateRaw = sessionStorage.getItem('filterPageState');
-        let restoredOldFilters = false;
-        if (savedStateRaw) {
-            try {
-                const savedState = JSON.parse(savedStateRaw);
-                if (savedState.mode === 'oldApi' && savedState.filters) {
-                    // Merge saved state over defaults to ensure all properties are present
-                    const defaultOldFilters = { selectedContentType: '全部', selectedTheme: '', selectedRegion: '', apiType: 'movie', apiTag: '热门', sort: 'rank', start: 0 };
-                    window.currentOldApiFilters = { ...defaultOldFilters, ...savedState.filters };
-                    restoredOldFilters = true;
-                }
-            } catch (e) { console.error("Error parsing saved filter state for old API", e); }
-        }
-        
-        if (!restoredOldFilters) { 
-            window.currentOldApiFilters = {
-                selectedContentType: '全部', 
-                selectedTheme: '',      
-                selectedRegion: '',     
-                apiType: 'movie',        
-                apiTag: '热门',          
-                sort: 'rank',            
-                start: 0
-            };
-        }
-        initOldApiFilterUIWithMatchedButtons(containerId);
-    } else {
-        // Initialize UI for New API filters
-        if (!window.currentSearchPageFilters || Object.keys(window.currentSearchPageFilters).length === 0 || !sessionStorage.getItem('filterPageState')) {
-             window.currentSearchPageFilters = { 
-                tags: '', 
-                genres: '', 
-                countries: '', 
-                sort: doubanFilterOptions.sortBy.defaultValue, 
-                start: 0, 
-                range: '0,10' 
-            };
-        }
-        window.currentSearchPageFilters.start = 0; 
-
-        if (!container) {
-            if (typeof renderLibraryChrome === 'function') renderLibraryChrome();
-            return;
-        }
-
-        Object.keys(doubanFilterOptions).forEach(filterConfigKey => { 
-            const filterGroupConfig = doubanFilterOptions[filterConfigKey];
-            const groupDiv = document.createElement('div');
-            groupDiv.className = 'mb-4';
-            const label = document.createElement('h4');
-            label.className = 'text-lg font-semibold text-gray-300 mb-2';
-            label.textContent = filterGroupConfig.label;
-            groupDiv.appendChild(label);
-            
-            const buttonsDiv = document.createElement('div');
-            buttonsDiv.className = 'flex flex-wrap gap-2';
-            window.allButtonGroups.push({key: filterGroupConfig.paramName, element: buttonsDiv}); 
-            
-            filterGroupConfig.options.forEach(option => {
-                const optionValue = typeof option === 'object' ? option.value : option;
-                const optionName = typeof option === 'object' ? option.name : option;
-                
-                const clickHandler = () => {
-                    if (optionName === '全部') {
-                        window.currentSearchPageFilters[filterGroupConfig.paramName] = ''; 
-                        if (filterGroupConfig.paramName === 'tags') { 
-                            window.currentSearchPageFilters.tags = ''; 
-                        }
-                    } else {
-                        window.currentSearchPageFilters[filterGroupConfig.paramName] = optionValue;
-                    }
-                    updateAllButtonActiveStates(); 
-                    applySearchPageFilters(); 
-                };
-                
-                let isActive = false;
-                 if (filterGroupConfig.paramName === 'sort') {
-                    isActive = (optionValue === window.currentSearchPageFilters.sort);
-                } else if (filterGroupConfig.paramName === 'tags') { 
-                    if (optionName === '全部') isActive = (window.currentSearchPageFilters.tags === '');
-                    else isActive = (optionValue === window.currentSearchPageFilters.tags);
-                } else { 
-                    isActive = (optionValue === window.currentSearchPageFilters[filterGroupConfig.paramName]) || 
-                               (optionName === '全部' && !window.currentSearchPageFilters[filterGroupConfig.paramName]);
-                }
-
-                const button = createFilterButton(optionName, filterGroupConfig.paramName, optionValue, isActive, clickHandler);
-                buttonsDiv.appendChild(button);
-            });
-            groupDiv.appendChild(buttonsDiv);
-            container.appendChild(groupDiv);
-        });
-    }
-    if (typeof renderLibraryChrome === 'function') renderLibraryChrome();
-}
-
-function initOldApiFilterUIWithMatchedButtons(containerId) {
-    const container = containerId ? document.getElementById(containerId) : null;
-
-    // Updated defaultFilters to reflect new defaults
-    const defaultFilters = { 
-        selectedContentType: '电影', 
-        selectedTheme: '热门', 
-        selectedRegion: '', 
-        apiType: 'movie', 
-        apiTag: '电影', // Base tag for '电影'
-        sort: 'recommend', 
-        start: 0 
-    };
-    // Ensure currentOldApiFilters aligns with new defaults if not already set by saved state
-    window.currentOldApiFilters = { ...defaultFilters, ...window.currentOldApiFilters };
-    // If selectedContentType was '全部' from a saved state, it will be overridden by the find below if '全部' is removed from options.
-    // Or, ensure selectedContentType is one of the valid options.
-    if (window.currentOldApiFilters.selectedContentType === '全部') { // If loaded from old state
-        window.currentOldApiFilters.selectedContentType = '电影'; // Force to new default
-    }
-
-
-    // Explicitly set apiType and apiTag based on selectedContentType after merging with defaults
-    // Content Type options are now only "电影" and "电视剧"
-    const oldApiPrimaryTypeOptions = [
-        { name: '电影', value: '电影', apiType: 'movie', primaryTag: '电影' },
-        { name: '电视剧', value: '电视剧', apiType: 'tv', primaryTag: '热门' }
-    ];
-    
-    let currentSelectedContentTypeOpt = oldApiPrimaryTypeOptions.find(opt => opt.name === window.currentOldApiFilters.selectedContentType);
-    // If current selectedContentType is not '电影' or '电视剧' (e.g. from old saved state), default to '电影'.
-    if (!currentSelectedContentTypeOpt) { 
-        window.currentOldApiFilters.selectedContentType = '电影'; 
-        currentSelectedContentTypeOpt = oldApiPrimaryTypeOptions.find(opt => opt.name === '电影');
-    }
-    
-    // Set apiType and base apiTag based on the (now limited) selectedContentType
-    window.currentOldApiFilters.apiType = currentSelectedContentTypeOpt.apiType;
-    window.currentOldApiFilters.apiTag = currentSelectedContentTypeOpt.primaryTag; // This is '电影' or '热门' (for TV)
-    
-    // Ensure selectedTheme defaults to '热门' if it's empty or was '全部'
-    if (window.currentOldApiFilters.selectedTheme === '全部' || window.currentOldApiFilters.selectedTheme === '') {
-        window.currentOldApiFilters.selectedTheme = '热门';
-    }
-    // If the current selectedTheme is one of the types now moved from ContentType to Tags, keep it.
-    // Otherwise, if it's not a generally valid tag, it might default to '热门'.
-    const commonMovieTags = ['热门', '最新', '经典', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本', '动作', '喜剧', '爱情', '科幻', '悬疑', '恐怖', '治愈', '动画', '综艺', '纪录片', '短片'];
-    const commonTvTags = ['热门', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画', '综艺', '纪录片', '动画', '短片']; // Added new tags here too
-
-    if (window.currentOldApiFilters.apiType === 'movie' && !commonMovieTags.includes(window.currentOldApiFilters.selectedTheme)) {
-        // window.currentOldApiFilters.selectedTheme = '热门'; // Re-evaluate if this reset is needed or if current selectedTheme is fine
-    } else if (window.currentOldApiFilters.apiType === 'tv' && !commonTvTags.includes(window.currentOldApiFilters.selectedTheme)) {
-        // window.currentOldApiFilters.selectedTheme = '热门';
-    }
-
-    if (!container) {
-        if (typeof renderLibraryChrome === 'function') renderLibraryChrome();
-        return;
-    }
-    container.innerHTML = '';
-
-    const createOldApiButtonGroup = (label, options, currentSelectionInState, filterPropertyToUpdate, isPrimaryContentTypeGroup = false) => {
-        const groupDiv = document.createElement('div');
-        groupDiv.className = 'mb-4';
-        groupDiv.innerHTML = `<h4 class="text-lg font-semibold text-gray-300 mb-2">${label}</h4>`;
-        const buttonsDiv = document.createElement('div');
-        buttonsDiv.className = 'flex flex-wrap gap-2';
-
-        options.forEach(opt => {
-            const buttonName = opt.name; 
-            const buttonValue = opt.value; 
-            
-            // "全部" button is no longer generated for ContentType and Theme, so specific '全部' logic for isActive is not needed for them.
-            // For Sort, if "全部" was an option, it would mean a default value.
-            let isActive = (currentSelectionInState === buttonValue);
-            if (buttonName === '全部' && (currentSelectionInState === '' || currentSelectionInState === '全部')) { // General fallback for "全部" if it exists for a category
-                 isActive = true;
-            }
-            
-            const clickHandler = () => {
-                // "全部" button click logic is now only relevant if a filter group still has "全部" (e.g. sort, if it had one)
-                // For ContentType and Theme, "全部" buttons are removed from options.
-                if (buttonName === '全部') { 
-                    if (filterPropertyToUpdate === 'sort') { // Example if sort had a "全部" meaning default
-                        window.currentOldApiFilters[filterPropertyToUpdate] = 'recommend'; // Default sort
-                    } else {
-                         window.currentOldApiFilters[filterPropertyToUpdate] = ''; // Generic fallback for "全部"
-                    }
-                } else { 
-                    window.currentOldApiFilters[filterPropertyToUpdate] = buttonValue;
-                    if (isPrimaryContentTypeGroup) {
-                        // When a specific Content Type (e.g., "电影", "电视剧") is clicked
-                        const selectedOpt = oldApiPrimaryTypeOptions.find(o => o.value === buttonValue);
-                        if (selectedOpt) {
-                            window.currentOldApiFilters.apiType = selectedOpt.apiType;
-                            window.currentOldApiFilters.apiTag = selectedOpt.primaryTag;
-                        }
-                        // When changing content type, reset theme to '热门' (new default for theme)
-                        window.currentOldApiFilters.selectedTheme = '热门'; 
-                        window.currentOldApiFilters.selectedRegion = ''; // Region is not used
-                    }
-                }
-                initOldApiFilterUIWithMatchedButtons(containerId);
-                applyOldApiFilters();
-            };
-            const button = createFilterButton(buttonName, filterPropertyToUpdate, buttonValue, isActive, clickHandler);
-            buttonsDiv.appendChild(button);
-        });
-        groupDiv.appendChild(buttonsDiv);
-        container.appendChild(groupDiv);
-    };
-
-    createOldApiButtonGroup('内容类型', oldApiPrimaryTypeOptions, window.currentOldApiFilters.selectedContentType, 'selectedContentType', true);
-
-    let effectiveApiTypeForSecondaryTags = window.currentOldApiFilters.apiType; // This will be 'movie' or 'tv'
-
-    // Define base tags and add "动画", "综艺", "纪录片", "短片" to both movie and TV tag lists.
-    const additionalTags = ['动画', '综艺', '纪录片', '短片'];
-    let movieSpecificTags = ['热门', '最新', '经典', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本', '动作', '喜剧', '爱情', '科幻', '悬疑', '恐怖', '治愈', '剧情', '战争', '奇幻', '冒险', '犯罪', '惊悚', '家庭', '古装', '武侠', '音乐', '歌舞', '传记', '历史', '西部', '黑色电影', '情色', '灾难', '儿童'];
-    let tvSpecificTags = ['热门', '最新', '经典', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画']; //综艺 and 纪录片 are already in additionalTags
-
-    let themeTags;
-    if (effectiveApiTypeForSecondaryTags === 'tv') {
-        themeTags = [...new Set([...tvSpecificTags, ...additionalTags])];
-    } else { // 'movie'
-        themeTags = [...new Set([...movieSpecificTags, ...additionalTags])];
-    }
-    
-    // No "全部" option for themes/tags.
-    // Primary type names for exclusion are now just '电影', '电视剧'.
-    // We want to ensure that if a tag like "动画" is selected, it's not filtered out if "动画" is also a primary type (which it isn't anymore).
-    // The logic `!primaryTypeNamesForExclusion.includes(t)` is less relevant now for these specific tags.
-    // We just need the list of available tags.
-    let displayableThemeTags = [...themeTags];
-
-    // Ensure '热门' is always an option and at the beginning if it's the default or a common choice.
-    if (displayableThemeTags.includes('热门')) {
-        displayableThemeTags = ['热门', ...displayableThemeTags.filter(t => t !== '热门')];
-    }
-    
-    // Add user-added tags to the displayable list, ensuring no duplicates with predefined tags
-    const combinedDisplayableTags = [...new Set([...displayableThemeTags, ...window.userAddedOldApiTags])];
-
-    const themeOptions = combinedDisplayableTags.map(tag => ({name: tag, value: tag}));
-    
-    if (themeOptions.length > 0) { // Check if there are any themes to display
-       createOldApiButtonGroup('标签', themeOptions, window.currentOldApiFilters.selectedTheme, 'selectedTheme', false);
-    }
-
-
-    // Add the "+ 添加标签" button to the "标签" group specifically
-    const tagGroupDiv = Array.from(container.querySelectorAll('.mb-4')).find(div => div.querySelector('h4')?.textContent === '标签');
-    if (tagGroupDiv) {
-        const buttonsDiv = tagGroupDiv.querySelector('.flex.flex-wrap.gap-2');
-        // Capture the current themeTags for use in the click handler
-        const currentPredefinedThemeTags = [...themeTags]; // themeTags is defined earlier in this function scope
-
-        if (buttonsDiv) {
-            const addTagButton = createFilterButton('+ 添加标签', 'add_custom_tag', 'add_custom_tag', false, () => {
-                console.log("'+ 添加标签' button clicked in Old API mode.");
-                const customTagModal = document.getElementById('customTagModal');
-                const customTagInput = document.getElementById('customTagInput');
-                const confirmCustomTagBtn = document.getElementById('confirmCustomTagBtn');
-                const cancelCustomTagBtn = document.getElementById('cancelCustomTagBtn');
-
-                if (!customTagModal || !customTagInput || !confirmCustomTagBtn || !cancelCustomTagBtn) {
-                    console.error('Custom tag modal elements not found!');
-                    alert('添加标签功能出现错误，请刷新页面或联系开发者。');
-                    return;
-                }
-
-                customTagInput.value = ''; // Clear previous input
-                customTagModal.style.display = 'flex';
-                customTagInput.focus();
-
-                const handleConfirm = () => {
-                    const newTagName = customTagInput.value.trim();
-                    console.log("Custom modal confirm, tag name: ", newTagName);
-                    if (newTagName !== '') {
-                        if (!window.userAddedOldApiTags.includes(newTagName) && !currentPredefinedThemeTags.includes(newTagName)) {
-                            window.userAddedOldApiTags.push(newTagName);
-                            saveUserAddedOldApiTags();
-                            window.currentOldApiFilters.selectedTheme = newTagName;
-                            initOldApiFilterUIWithMatchedButtons(containerId);
-                            applyOldApiFilters();
-                        } else {
-                            alert('标签已存在或与预定义标签重复。');
-                        }
-                    }
-                    closeCustomModal();
-                };
-
-                const handleCancel = () => {
-                    console.log("Custom modal cancel.");
-                    closeCustomModal();
-                };
-
-                const closeCustomModal = () => {
-                    customTagModal.style.display = 'none';
-                    // Clean up event listeners to prevent multiple additions
-                    confirmCustomTagBtn.removeEventListener('click', handleConfirm);
-                    cancelCustomTagBtn.removeEventListener('click', handleCancel);
-                    customTagInput.removeEventListener('keypress', handleKeyPress);
-                };
-                
-                const handleKeyPress = (event) => {
-                    if (event.key === 'Enter') {
-                        handleConfirm();
-                    }
-                };
-
-                // Add event listeners, ensuring they are fresh for each modal opening
-                confirmCustomTagBtn.addEventListener('click', handleConfirm, { once: true });
-                cancelCustomTagBtn.addEventListener('click', handleCancel, { once: true });
-                customTagInput.addEventListener('keypress', handleKeyPress); // Listener will be removed in closeCustomModal
-
-            }, true); // true for isSpecial styling
-            buttonsDiv.appendChild(addTagButton);
-        }
-    }
-
-
-    let regionTags;
-    if (effectiveApiTypeForSecondaryTags === 'tv') {
-        regionTags = ['全部', '国产剧', '美剧', '英剧', '韩剧', '日剧', '港剧', '内地', '欧美', '华语', '台湾', '日本', '韩国', '英国', '美国', '中国大陆'];
-    } else { // movie
-        regionTags = ['全部', '中国大陆', '美国', '香港', '台湾', '日本', '韩国', '英国', '法国', '德国', '意大利', '西班牙', '印度', '泰国', '俄罗斯', '加拿大', '澳大利亚', '爱尔兰', '瑞典', '巴西', '丹麦', '内地', '欧美', '华语'];
-    }
-    // const regionOptions = [...new Set(regionTags)].map(tag => ({name: tag, value: tag})); // Region filter removed
-    // createOldApiButtonGroup('地区', regionOptions, window.currentOldApiFilters.selectedRegion, 'selectedRegion', false); // Region filter removed
-    
-    const sortOptionsOldApi = [
-        { name: '综合排序', value: 'recommend' },
-        { name: '按时间排序', value: 'time' },
-        { name: '按评价排序', value: 'rank' }
-        // { name: '按排行榜', value: 'chart_top_list' } // Removed as per request
-    ];
-    createOldApiButtonGroup('排序方式', sortOptionsOldApi, window.currentOldApiFilters.sort, 'sort', false);
-    if (typeof renderLibraryChrome === 'function') renderLibraryChrome();
-}
-
-
-function updateAllButtonActiveStates() { 
-    const useOnlyOldApi = typeof isDoubanOldApiOnly === 'function' ? isDoubanOldApiOnly() : localStorage.getItem('doubanApiMode') !== 'true';
-    if (useOnlyOldApi) {
-        return;
-    }
-
-    window.allButtonGroups.forEach(group => {
-        const paramName = group.key;
-        group.element.querySelectorAll('button').forEach(btn => {
-            const btnValue = btn.dataset.filterValue;
-            const btnName = btn.textContent;
-            let isActive = false;
-            if (paramName === 'sort') {
-                isActive = (btnValue === window.currentSearchPageFilters.sort);
-            } else if (paramName === 'tags') { 
-                if (btnName === '全部') isActive = (window.currentSearchPageFilters.tags === '');
-                else isActive = (btnValue === window.currentSearchPageFilters.tags);
-            } else { 
-                isActive = (btnValue === window.currentSearchPageFilters[paramName]) || (btnName === '全部' && !window.currentSearchPageFilters[paramName]);
-            }
-            btn.className = `px-3 py-1.5 text-sm font-medium rounded-md border transition-colors duration-200 ${isActive ? 'bg-pink-600 text-white border-pink-500' : 'bg-gray-700 text-gray-300 border-gray-600 hover:bg-gray-600 hover:text-white'}`;
-        });
-    });
-}
-
-async function applySearchPageFilters(isLoadingMore = false) {
-    const useOnlyOldApi = typeof isDoubanOldApiOnly === 'function' ? isDoubanOldApiOnly() : localStorage.getItem('doubanApiMode') !== 'true';
-
-    if (useOnlyOldApi) {
-        await applyOldApiFilters(isLoadingMore);
-        return;
-    }
-
-    const resultsDiv = document.getElementById('douban-filter-items-grid'); 
-    const countEl = document.getElementById('doubanFilterResultsCount');
-    const loadingEl = document.getElementById('loading');
-
-    if (!resultsDiv || !countEl) {
-        console.error("Filter page result elements ('douban-filter-items-grid', 'doubanFilterResultsCount') not found.");
-        if (loadingEl) loadingEl.style.display = 'none';
-        window.isLoadingSearchPageFilters = false;
-        return;
-    }
-    
-    if (!isLoadingMore) {
-        window.currentSearchPageFilters.start = 0; 
-        window.noMoreSearchPageFilterItems = false; 
-        resultsDiv.innerHTML = '<p class="col-span-full text-center text-gray-400 py-8">正在加载筛选结果...</p>';
-        if (countEl) countEl.textContent = '0';
-    } else if (window.isLoadingSearchPageFilters || window.noMoreSearchPageFilterItems) {
-        return; 
-    }
-    
-    window.isLoadingSearchPageFilters = true;
-    if (loadingEl) loadingEl.style.display = 'flex';
-    
-    const paramsToFetch = {
-        tags: window.currentSearchPageFilters.tags || '',
-        genres: window.currentSearchPageFilters.genres || '',
-        countries: window.currentSearchPageFilters.countries || '',
-        sort: window.currentSearchPageFilters.sort || doubanFilterOptions.sortBy.defaultValue,
-        start: window.currentSearchPageFilters.start.toString(),
-        range: window.currentSearchPageFilters.range || '0,10',
-    };
-
-    console.log('Applying New API Douban Filters on Filter Page:', paramsToFetch);
-
+function initDoubanFilterControls() {
+    let saved = null;
     try {
-        const data = await fetchNewDoubanSearch(paramsToFetch); 
-        
-        if (!isLoadingMore) resultsDiv.innerHTML = ''; 
+        const state = JSON.parse(sessionStorage.getItem('filterPageState') || 'null');
+        if (state && state.mode === 'oldApi' && state.filters) saved = state.filters;
+    } catch (e) { /* use defaults */ }
+    window.currentOldApiFilters = normalizeLibraryFilters(saved || {});
+    if (typeof renderLibraryChrome === 'function') renderLibraryChrome();
+}
 
-        if (data && data.subjects && data.subjects.length > 0) {
-            if (typeof renderDoubanSearchResultsGrid === 'function') { 
-                renderDoubanSearchResultsGrid(data, resultsDiv); 
-            } else {
-                console.error('renderDoubanSearchResultsGrid function not found');
-                resultsDiv.innerHTML += '<p class="col-span-full text-red-500">UI渲染错误</p>';
-            }
-            window.currentSearchPageFilters.start = parseInt(window.currentSearchPageFilters.start, 10) + data.subjects.length;
-            if (countEl) countEl.textContent = isLoadingMore ? (parseInt(countEl.textContent || '0') + data.subjects.length) : data.subjects.length;
-            if (data.subjects.length < window.DOUBAN_FILTER_ITEMS_PER_PAGE) {
-                window.noMoreSearchPageFilterItems = true;
-            }
-        } else {
-            if (!isLoadingMore) resultsDiv.innerHTML = '<p class="col-span-full text-center text-gray-500 py-8">没有找到符合条件的内容。</p>';
-            if (countEl && !isLoadingMore) countEl.textContent = '0';
-            window.noMoreSearchPageFilterItems = true;
+const SHORT_DRAMA_PAGE_SIZE = 20;
+const shortDramaCache = new Map();
+let shortDramaSource = null;
+
+function getShortDramaSourceBase(apiId) {
+    if (String(apiId).startsWith('custom_')) {
+        const custom = typeof getCustomApiInfo === 'function' ? getCustomApiInfo(String(apiId).replace('custom_', '')) : null;
+        return custom && !custom.isAdult ? custom.url : '';
+    }
+    const site = API_SITES[apiId];
+    return site && !site.unavailable && !site.adult ? site.api : '';
+}
+
+async function findShortDramaCategory(apiId) {
+    const base = getShortDramaSourceBase(apiId);
+    if (!base || !isSafeHttpUrl(base)) throw new Error('no source');
+    const data = await fetchSearchJson(base + '/api.php/provide/vod/?ac=list');
+    const classes = (data && data.class) || [];
+    const category = classes.find(item => /^(短剧|短剧大全|爽文短剧)$/.test(String(item.type_name || '').trim()));
+    if (!category) throw new Error('no short drama category');
+    const source = { apiId, base, typeId: category.type_id };
+    const first = await fetchShortDramaPage(source, 1, '');
+    if (!first.length) throw new Error('empty short drama category');
+    shortDramaCache.set(`${apiId}::1`, first);
+    return source;
+}
+
+async function fetchShortDramaPage(source, page, year) {
+    const yearParam = year ? `&year=${encodeURIComponent(year)}` : '';
+    const data = await fetchSearchJson(`${source.base}/api.php/provide/vod/?ac=videolist&t=${encodeURIComponent(source.typeId)}&pg=${page}${yearParam}`);
+    const list = (data && Array.isArray(data.list)) ? data.list : [];
+    const subjects = filterSearchResults(list)
+        .filter(item => item && item.vod_id && item.vod_name && item.vod_play_url && !/擦边/.test(String(item.type_name || '')))
+        .map(item => ({
+            id: `${source.apiId}_${item.vod_id}`,
+            title: String(item.vod_name).trim(),
+            cover: isSafeHttpUrl(item.vod_pic) ? item.vod_pic : '',
+            rate: '',
+            meta: String(item.vod_remarks || source.label || '短剧'),
+            vodId: String(item.vod_id),
+            sourceCode: source.apiId
+        }));
+    subjects.hasMore = list.length > 0 && page < Number(data.pagecount || 0);
+    return subjects;
+}
+
+// 短剧直接取自已启用片源的短剧分类
+async function fetchShortDramas(start = 0, options = {}) {
+    const page = Math.floor(start / SHORT_DRAMA_PAGE_SIZE) + 1;
+    const year = options.year || '';
+    try {
+        if (!shortDramaSource || !selectedAPIs.includes(shortDramaSource.apiId)) {
+            const candidates = selectedAPIs.filter(id => getShortDramaSourceBase(id)).slice(0, 3);
+            if (!candidates.length) return { subjects: [] };
+            shortDramaSource = await Promise.any(candidates.map(findShortDramaCategory));
         }
+        const key = `${shortDramaSource.apiId}:${year}:${page}`;
+        if (!shortDramaCache.has(key)) shortDramaCache.set(key, await fetchShortDramaPage(shortDramaSource, page, year));
+        const subjects = shortDramaCache.get(key);
+        return { subjects, hasMore: subjects.hasMore, nextStart: page * SHORT_DRAMA_PAGE_SIZE };
     } catch (error) {
-        console.error('Error applying New API Douban filters:', error);
-        if (!isLoadingMore) resultsDiv.innerHTML = '<p class="col-span-full text-center text-red-500 py-8">加载筛选结果失败。</p>';
-    } finally {
-        window.isLoadingSearchPageFilters = false;
-        if (loadingEl) loadingEl.style.display = 'none';
+        console.warn('短剧加载失败:', error);
+        return { subjects: [], error: { msg: '短剧加载失败' } };
     }
 }
+
+const comicDramaCache = new Map();
+let comicDramaSource = null;
+const COMIC_DRAMA_FALLBACK_APIS = ['bfzy', 'wujin', 'mdzy', 'jisu', 'zuid'];
+
+async function findComicDramaCategory(apiId) {
+    const base = getShortDramaSourceBase(apiId);
+    if (!base || !isSafeHttpUrl(base)) throw new Error('no source');
+    const data = await fetchSearchJson(base + '/api.php/provide/vod/?ac=list');
+    const category = ((data && data.class) || []).find(item => /^(AI)?漫剧$/i.test(String(item.type_name || '').trim()));
+    if (!category) throw new Error('no comic drama category');
+    const source = { apiId, base, typeId: category.type_id, label: '漫剧' };
+    const first = await fetchShortDramaPage(source, 1, '');
+    if (!first.length) throw new Error('empty comic drama category');
+    comicDramaCache.set(`${apiId}::1`, first);
+    return source;
+}
+
+// 漫剧取自片源的漫剧分类，已启用片源没有时再找其他内置片源
+async function fetchComicDramas(start = 0, options = {}) {
+    const page = Math.floor(start / SHORT_DRAMA_PAGE_SIZE) + 1;
+    const year = options.year || '';
+    try {
+        const selection = selectedAPIs.join(',');
+        if (!comicDramaSource || comicDramaSource.selection !== selection) {
+            const selected = selectedAPIs.filter(id => getShortDramaSourceBase(id));
+            const fallback = COMIC_DRAMA_FALLBACK_APIS.filter(id => !selected.includes(id) && getShortDramaSourceBase(id));
+            const known = COMIC_DRAMA_FALLBACK_APIS.filter(id => selected.includes(id));
+            const others = selected.filter(id => !known.includes(id));
+            let source = null;
+            for (const id of known) {
+                source = await findComicDramaCategory(id).catch(() => null);
+                if (source) break;
+            }
+            if (!source && others.length) source = await Promise.any(others.map(findComicDramaCategory)).catch(() => null);
+            for (const id of fallback) {
+                if (source) break;
+                source = await findComicDramaCategory(id).catch(() => null);
+            }
+            if (!source) return { subjects: [], error: { msg: '漫剧加载失败' } };
+            source.selection = selection;
+            comicDramaSource = source;
+        }
+        const key = `${comicDramaSource.apiId}:${year}:${page}`;
+        if (!comicDramaCache.has(key)) comicDramaCache.set(key, await fetchShortDramaPage(comicDramaSource, page, year));
+        const subjects = comicDramaCache.get(key);
+        return { subjects, hasMore: subjects.hasMore, nextStart: page * SHORT_DRAMA_PAGE_SIZE };
+    } catch (error) {
+        console.warn('漫剧加载失败:', error);
+        return { subjects: [], error: { msg: '漫剧加载失败' } };
+    }
+}
+
+let libraryRequestId = 0;
+
+function applySearchPageFilters(isLoadingMore = false) {
+    return applyOldApiFilters(isLoadingMore);
+}
+
+function fetchOldApiSubjects(type, tag, sort, limit, start) {
+    return fetchDoubanData(`https://movie.douban.com/j/search_subjects?type=${type}&tag=${encodeURIComponent(tag)}&sort=${sort}&page_limit=${limit}&page_start=${start}`);
+}
+
+async function fetchLibraryGenreSubjects(type, genre, sort, limit, start) {
+    const data = await fetchNewDoubanSearch({
+        tags: type,
+        genres: genre,
+        sort: { recommend: 'T', time: 'R', rank: 'S' }[sort] || 'T',
+        start: String(start),
+        range: '0,10'
+    });
+    return { subjects: ((data && data.subjects) || []).slice(0, limit), error: data && data.error };
+}
+
+// 旧接口部分电影类型在综合排序下没有结果，改用新接口
+function fetchLibraryMovieSubjects(tag, sort, limit, start) {
+    if (sort === 'recommend' && ['动作', '喜剧', '爱情', '科幻', '悬疑', '恐怖'].includes(tag)) {
+        return fetchLibraryGenreSubjects('电影', tag, sort, limit, start);
+    }
+    return fetchOldApiSubjects('movie', tag, sort, limit, start);
+}
+
+// 旧接口的电视剧只支持少量标签，其余类型改用新接口查询
+async function fetchLibraryTvSubjects(tag, sort, limit, start) {
+    const tvTags = ['热门', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画', '综艺', '纪录片'];
+    const tagMap = { '华语': '国产剧', '欧美': '美剧', '韩国': '韩剧', '日本': '日剧', '动画': '日本动画', '最新': '热门', '豆瓣高分': '热门' };
+    const mapped = tagMap[tag] || tag;
+    if (tvTags.includes(mapped)) {
+        const tvSort = sort !== 'recommend' ? sort : tag === '最新' ? 'time' : tag === '豆瓣高分' ? 'rank' : sort;
+        return fetchOldApiSubjects('tv', mapped, tvSort, limit, start);
+    }
+    if (!LIBRARY_TV_GENRES.includes(tag)) return { subjects: [] };
+    return fetchLibraryGenreSubjects('电视剧', tag, sort, limit, start);
+}
+
+const LIBRARY_GENRES = ['喜剧', '爱情', '动作', '科幻', '悬疑', '剧情', '动画', '犯罪', '惊悚', '恐怖', '奇幻', '冒险', '家庭', '战争', '历史', '古装', '武侠', '传记', '音乐', '歌舞', '运动', '灾难', '纪录片'];
+const LIBRARY_SHOW_GENRES = ['真人秀', '脱口秀', '喜剧', '音乐', '歌舞', '运动'];
+const LIBRARY_REGIONS = ['中国大陆', '香港', '台湾', '美国', '英国', '日本', '韩国', '法国', '德国', '意大利', '西班牙', '印度', '泰国', '俄罗斯', '加拿大', '澳大利亚'];
+const LIBRARY_RATINGS = ['6分以上', '7分以上', '8分以上', '9分以上'];
+const LIBRARY_REGION_ALIASES = { '华语': '中国大陆', '欧美': '美国' };
+
+function getLibraryYears() {
+    const now = new Date().getFullYear();
+    const years = [];
+    for (let y = now; y > now - 10; y--) years.push(String(y));
+    [2015, 2010, 2005, 2000, 1995, 1990].forEach(function(y) {
+        if (!years.includes(String(y))) years.push(String(y));
+    });
+    return years;
+}
+
+function libraryRatingRange(rating) {
+    const min = parseInt(rating, 10);
+    return min ? min + ',10' : '0,10';
+}
+
+// 旧接口一次只能用一个标签，组合筛选改走新接口
+function buildLibraryCombinedQuery(filters, libraryType) {
+    const typeTags = { '全部': '', '电影': '电影', '电视剧': '电视剧', '综艺': '综艺', '动漫': '动画', '短剧': '短片' };
+    const type = typeTags[libraryType] !== undefined ? libraryType : (filters.apiType === 'tv' ? '电视剧' : '电影');
+    const baseTag = typeTags[type];
+    const theme = filters.selectedTheme || '';
+    const region = filters.selectedRegion || '';
+    const year = filters.selectedYear || '';
+    const rating = filters.selectedRating || '';
+    const isBase = !theme || ['热门', '全部', baseTag].includes(theme) || (type === '动漫' && theme === '日本动画');
+    const genre = isBase ? '' : theme;
+    const active = [genre, region, year, rating].filter(Boolean).length;
+    if (!active) return null;
+
+    const country = LIBRARY_REGION_ALIASES[region] || region;
+    const genreOk = !genre || LIBRARY_GENRES.includes(genre) || LIBRARY_SHOW_GENRES.includes(genre);
+    const regionOk = !region || LIBRARY_REGIONS.includes(country);
+    if (!genreOk || !regionOk) {
+        if (!year && !rating) return null;
+    }
+
+    const needsCombined = year || rating || active > 1 ||
+        (region && !['华语', '欧美', '韩国', '日本'].includes(region)) ||
+        (genre && !['喜剧', '爱情', '动作', '科幻', '悬疑', '剧情', '动画'].includes(genre)) ||
+        (genre && ['综艺', '动漫', '短剧'].includes(type));
+    if (!needsCombined) return null;
+
+    const tags = [baseTag, year].filter(Boolean).join(',');
+    return {
+        tags: tags,
+        genres: genreOk ? genre : '',
+        countries: region ? (regionOk ? country : '') : (theme === '日本动画' ? '日本' : ''),
+        sort: { recommend: 'T', time: 'R', rank: 'S' }[filters.sort] || 'T',
+        range: libraryRatingRange(rating)
+    };
+}
+
+function mixLibrarySubjects(movies, shows) {
+    const mixed = [];
+    const seen = new Set();
+    const push = function(item) {
+        if (!item) return;
+        const key = String(item.id || item.title);
+        if (seen.has(key)) return;
+        seen.add(key);
+        mixed.push(item);
+    };
+    const length = Math.max(movies.length, shows.length);
+    for (let i = 0; i < length; i++) {
+        push(movies[i]);
+        push(shows[i]);
+    }
+    return mixed;
+}
+
+const LIBRARY_MULTI_LIMIT = 3;
+const LIBRARY_MULTI_STREAMS_PER_PAGE = 4;
+
+function splitLibraryValues(value) {
+    return Array.from(new Set(String(value || '').split(',').map(item => item.trim()).filter(Boolean)));
+}
+
+function hasLibraryMultiValues(values) {
+    return values.some(value => splitLibraryValues(value).length > 1);
+}
+
+// 接口一次只能查一个值，把多选拆成多个单选组合
+function expandLibraryCombos(regions, genres, years) {
+    const list = value => {
+        const items = splitLibraryValues(value).slice(0, LIBRARY_MULTI_LIMIT);
+        return items.length ? items : [''];
+    };
+    const r = list(regions), g = list(genres), y = list(years);
+    const pending = [];
+    r.forEach(region => g.forEach(genre => y.forEach(year => pending.push({ region, genre, year }))));
+    // 交错排列，让前几个组合尽量覆盖不同的选项
+    const combos = [];
+    const used = new Map();
+    const cost = combo => ['region', 'genre', 'year'].reduce((sum, key) => sum + (used.get(key + combo[key]) || 0), 0);
+    while (pending.length) {
+        let best = 0;
+        for (let i = 1; i < pending.length; i++) if (cost(pending[i]) < cost(pending[best])) best = i;
+        const [combo] = pending.splice(best, 1);
+        ['region', 'genre', 'year'].forEach(key => used.set(key + combo[key], (used.get(key + combo[key]) || 0) + 1));
+        combos.push(combo);
+    }
+    return combos;
+}
+
+function buildLibraryMultiFetchers(filters, libraryType) {
+    if (libraryType === '短剧') {
+        const years = splitLibraryValues(filters.selectedYear).slice(0, LIBRARY_MULTI_LIMIT);
+        if (years.length < 2) return null;
+        return years.map(year => start => fetchShortDramas(start, { year }));
+    }
+
+    const typeTags = { '全部': '', '电影': '电影', '电视剧': '电视剧', '综艺': '综艺', '动漫': '动画' };
+    const type = typeTags[libraryType] !== undefined ? libraryType : (filters.apiType === 'tv' ? '电视剧' : '电影');
+    const baseTag = typeTags[type];
+    const theme = filters.selectedTheme || '';
+    const isBase = !theme || ['热门', '全部', baseTag].includes(theme) || (type === '动漫' && theme === '日本动画');
+    const genre = isBase ? '' : splitLibraryValues(theme).filter(item => LIBRARY_GENRES.includes(item) || LIBRARY_SHOW_GENRES.includes(item)).join(',');
+    const region = splitLibraryValues(filters.selectedRegion).map(item => LIBRARY_REGION_ALIASES[item] || item).filter(item => LIBRARY_REGIONS.includes(item)).join(',');
+    const year = filters.selectedYear || '';
+    const sort = { recommend: 'T', time: 'R', rank: 'S' }[filters.sort] || 'T';
+    const range = libraryRatingRange(filters.selectedRating);
+    const fallbackCountry = theme === '日本动画' ? '日本' : '';
+    if (!hasLibraryMultiValues([region, genre, year])) return null;
+
+    const fetchers = expandLibraryCombos(region, genre, year).map(combo => start => fetchNewDoubanSearch({
+        tags: [baseTag, combo.year].filter(Boolean).join(','),
+        genres: combo.genre,
+        countries: combo.region || fallbackCountry,
+        sort,
+        range,
+        start: String(start)
+    }));
+    fetchers.sortByRating = sort === 'S';
+    return fetchers;
+}
+
+async function fetchLibraryMultiPage(filters, fetchers, isLoadingMore, requestId) {
+    const pageSize = 20;
+    if (!isLoadingMore || !filters.multiState || filters.multiState.offsets.length !== fetchers.length) {
+        filters.multiState = { offsets: fetchers.map(() => 0), cursor: 0, seen: [] };
+    }
+    const state = filters.multiState;
+    const seen = new Set(state.seen);
+    const result = [];
+    let lastError = null;
+    let succeeded = false;
+    const tried = new Set();
+
+    while (result.length < pageSize) {
+        const batch = [];
+        for (let step = 0; step < fetchers.length && batch.length < LIBRARY_MULTI_STREAMS_PER_PAGE; step++) {
+            const index = (state.cursor + step) % fetchers.length;
+            if (state.offsets[index] >= 0 && !tried.has(index)) batch.push(index);
+        }
+        if (!batch.length) break;
+        batch.forEach(index => tried.add(index));
+
+        const pages = new Array(batch.length);
+        let next = 0;
+        const worker = async () => {
+            while (next < batch.length) {
+                if (requestId !== libraryRequestId) return;
+                const slot = next++;
+                const index = batch[slot];
+                const pageStart = Math.floor(state.offsets[index] / pageSize) * pageSize;
+                try {
+                    pages[slot] = { pageStart, data: await fetchers[index](pageStart) };
+                } catch (error) {
+                    pages[slot] = { pageStart, data: { subjects: [], error } };
+                }
+            }
+        };
+        await Promise.all([worker(), worker()]);
+        if (requestId !== libraryRequestId) return { subjects: [] };
+
+        const streams = [];
+        batch.forEach((index, slot) => {
+            const { pageStart, data } = pages[slot];
+            const subjects = (data && data.subjects) || [];
+            if (data && data.error && !subjects.length) {
+                lastError = data.error;
+                return;
+            }
+            succeeded = true;
+            const hasNext = data && data.hasMore !== undefined ? data.hasMore : subjects.length >= pageSize;
+            streams.push({ index, pageStart, subjects, hasNext, pos: state.offsets[index] - pageStart });
+        });
+
+        let progressed = true;
+        while (result.length < pageSize && progressed) {
+            progressed = false;
+            for (const stream of streams) {
+                if (result.length >= pageSize) break;
+                while (stream.pos < stream.subjects.length) {
+                    const item = stream.subjects[stream.pos++];
+                    const key = String((item && (item.id || item.title)) || '');
+                    if (!item || seen.has(key)) continue;
+                    seen.add(key);
+                    state.seen.push(key);
+                    result.push(item);
+                    progressed = true;
+                    break;
+                }
+            }
+        }
+        streams.forEach(stream => {
+            if (stream.pos >= stream.subjects.length) {
+                state.offsets[stream.index] = stream.hasNext ? stream.pageStart + pageSize : -1;
+                if (stream.hasNext) tried.delete(stream.index);
+            } else {
+                state.offsets[stream.index] = stream.pageStart + stream.pos;
+            }
+        });
+        if (fetchers.length > LIBRARY_MULTI_STREAMS_PER_PAGE) {
+            state.cursor = (batch[batch.length - 1] + 1) % fetchers.length;
+        }
+        if (result.length >= pageSize / 2) break;
+    }
+
+    if (!succeeded && lastError) throw lastError;
+    if (fetchers.sortByRating) result.sort((a, b) => (parseFloat(b.rate) || 0) - (parseFloat(a.rate) || 0));
+    return {
+        subjects: result,
+        hasMore: state.offsets.some(offset => offset >= 0),
+        nextStart: (Number(filters.start) || 0) + result.length
+    };
+}
+
+const LIBRARY_CHANNELS_KEY = 'libraryChannels';
+const LIBRARY_BASE_CHANNELS = ['全部', '电影', '电视剧', '综艺', '动漫', '短剧'];
+const LIBRARY_TV_CHANNELS = { '国产剧': '中国大陆', '韩剧': '韩国', '日剧': '日本', '美剧': '美国', '英剧': '英国', '港剧': '香港' };
+const LIBRARY_GENRE_CHANNELS = ['喜剧', '动作', '悬疑', '爱情', '科幻', '古装', '犯罪', '奇幻'];
+const LIBRARY_EXTRA_CHANNELS = {
+    '纪录片': { kind: 'documentary', pills: ['sort'] },
+    '漫剧': { kind: 'comic', pills: ['year'] },
+    '少儿': { kind: 'kids', pills: [] }
+};
+Object.keys(LIBRARY_TV_CHANNELS).forEach(name => {
+    LIBRARY_EXTRA_CHANNELS[name] = { kind: 'tv', country: LIBRARY_TV_CHANNELS[name], pills: ['genre', 'year', 'rating', 'sort'] };
+});
+LIBRARY_GENRE_CHANNELS.forEach(name => {
+    LIBRARY_EXTRA_CHANNELS[name] = { kind: 'genre', genre: name, pills: ['region', 'year', 'rating', 'sort'] };
+});
+const LIBRARY_CHANNEL_GROUPS = [
+    { label: '常用', items: LIBRARY_BASE_CHANNELS.concat(['纪录片', '漫剧', '少儿']) },
+    { label: '剧集', items: Object.keys(LIBRARY_TV_CHANNELS) },
+    { label: '类型', items: LIBRARY_GENRE_CHANNELS }
+];
+const LIBRARY_CHANNEL_CATALOG = LIBRARY_CHANNEL_GROUPS.flatMap(group => group.items);
+const DEFAULT_LIBRARY_CHANNELS = LIBRARY_CHANNEL_GROUPS[0].items;
+
+function getSelectedLibraryChannels() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(LIBRARY_CHANNELS_KEY) || 'null');
+        if (Array.isArray(saved)) {
+            const valid = LIBRARY_CHANNEL_CATALOG.filter(name => saved.includes(name));
+            if (valid.length) return valid;
+        }
+    } catch (error) { /* use defaults */ }
+    return DEFAULT_LIBRARY_CHANNELS.slice();
+}
+
+function saveSelectedLibraryChannels(names) {
+    localStorage.setItem(LIBRARY_CHANNELS_KEY, JSON.stringify(names));
+    const active = window.libraryActiveType || sessionStorage.getItem('libraryActiveType');
+    if (active && !names.includes(active)) window.libraryChannelNeedsReset = true;
+}
+
+function fetchLibraryExtraChannel(name, filters, isLoadingMore, requestId) {
+    const channel = LIBRARY_EXTRA_CHANNELS[name];
+    const start = Number(filters.start) || 0;
+    const oldSort = filters.sort || 'recommend';
+    const sort = { recommend: 'T', time: 'R', rank: 'S' }[oldSort] || 'T';
+    const year = filters.selectedYear || '';
+    const rating = filters.selectedRating || '';
+    const range = libraryRatingRange(rating);
+    const pick = (value, allowed) => splitLibraryValues(value).filter(item => allowed.includes(item)).join(',');
+
+    const run = fetchers => {
+        if (fetchers.length > 1) return fetchLibraryMultiPage(filters, fetchers, isLoadingMore, requestId);
+        delete filters.multiState;
+        return fetchers[0](start);
+    };
+
+    if (channel.kind === 'comic') {
+        const years = splitLibraryValues(year).slice(0, LIBRARY_MULTI_LIMIT);
+        return run((years.length ? years : ['']).map(item => offset => fetchComicDramas(offset, { year: item })));
+    }
+    if (channel.kind === 'kids') {
+        delete filters.multiState;
+        return fetchHomeChannelPage('kids', start);
+    }
+    if (channel.kind === 'documentary') {
+        delete filters.multiState;
+        return fetchMixedChannelPage(
+            (offset, count) => fetchOldApiSubjects('tv', '纪录片', oldSort, count, offset),
+            (offset, count) => fetchOldApiSubjects('movie', '纪录片', oldSort, count, offset),
+            start
+        );
+    }
+
+    const isTv = channel.kind === 'tv';
+    const genre = isTv ? pick(filters.selectedTheme, LIBRARY_GENRES) : channel.genre;
+    const rawRegion = filters.selectedRegion;
+    const region = isTv ? channel.country : pick(splitLibraryValues(rawRegion).map(item => LIBRARY_REGION_ALIASES[item] || item).join(','), LIBRARY_REGIONS);
+    if (isTv && !genre && !year && !rating) {
+        delete filters.multiState;
+        return fetchOldApiSubjects('tv', name, oldSort, 20, start);
+    }
+    const fetchers = expandLibraryCombos(region, genre, year).map(combo => offset => fetchNewDoubanSearch({
+        tags: [isTv ? '电视剧' : '', combo.year].filter(Boolean).join(','),
+        genres: combo.genre,
+        countries: combo.region,
+        sort,
+        range,
+        start: String(offset)
+    }));
+    fetchers.sortByRating = sort === 'S';
+    return run(fetchers);
+}
+
+function setLibraryStatus(kind) {
+    const status = document.getElementById('library-status');
+    if (!status) return;
+    const html = {
+        loading: '<span class="list-status-spinner"></span>正在加载更多...',
+        end: '没有更多内容了',
+        error: '加载失败 <button type="button" data-library-retry="more">重试</button>'
+    }[kind] || '';
+    status.innerHTML = html;
+    status.hidden = !html;
+}
+
+function showLibraryFailure(resultsDiv, isLoadingMore) {
+    window.noMoreSearchPageFilterItems = true;
+    if (isLoadingMore) {
+        setLibraryStatus('error');
+        return;
+    }
+    setLibraryStatus('');
+    resultsDiv.innerHTML = '<div class="col-span-full list-status list-status-empty">加载失败，请检查网络后重试<button type="button" data-library-retry="all">重试</button></div>';
+}
+
+document.addEventListener('click', function (event) {
+    const retry = event.target.closest && event.target.closest('[data-library-retry]');
+    if (!retry) return;
+    window.noMoreSearchPageFilterItems = false;
+    applyOldApiFilters(retry.dataset.libraryRetry === 'more');
+});
 
 async function applyOldApiFilters(isLoadingMore = false) {
     const resultsDiv = document.getElementById('douban-filter-items-grid');
     const countEl = document.getElementById('doubanFilterResultsCount');
-    const loadingEl = document.getElementById('loading');
-
     if (!resultsDiv || !countEl) {
-        console.error("Filter page result elements for old API not found.");
-        if (loadingEl) loadingEl.style.display = 'none';
-        window.isLoadingSearchPageFilters = false; 
+        window.isLoadingSearchPageFilters = false;
         return;
     }
 
+    const filters = window.currentOldApiFilters;
     if (!isLoadingMore) {
-        window.currentOldApiFilters.start = 0;
-        window.noMoreSearchPageFilterItems = false; 
-        resultsDiv.innerHTML = '<p class="col-span-full text-center text-gray-400 py-8">正在使用旧版API加载筛选结果...</p>';
-        if (countEl) countEl.textContent = '0';
+        filters.start = 0;
+        window.noMoreSearchPageFilterItems = false;
+        resultsDiv.innerHTML = '<p class="col-span-full text-center text-gray-400 py-8">正在加载筛选结果...</p>';
+        countEl.textContent = '0';
+        setLibraryStatus('');
     } else if (window.isLoadingSearchPageFilters || window.noMoreSearchPageFilterItems) {
         return;
+    } else {
+        setLibraryStatus('loading');
     }
 
+    const requestId = ++libraryRequestId;
     window.isLoadingSearchPageFilters = true;
-    if (loadingEl) loadingEl.style.display = 'flex';
 
-    let finalApiType = window.currentOldApiFilters.apiType;
-    let finalApiTag = window.currentOldApiFilters.apiTag; // 默认使用内容类型决定的基础tag
-
-    // "全部" is no longer a selectable state for selectedTheme.
-    // selectedTheme will either be a specific tag (like "热门") or potentially empty if reset,
-    // though the new default logic aims to keep it set (e.g. to "热门").
-    if (window.currentOldApiFilters.selectedTheme && window.currentOldApiFilters.selectedTheme !== '全部' && window.currentOldApiFilters.selectedTheme !== '热门') {
-        finalApiTag = window.currentOldApiFilters.selectedTheme;
-    } else if (window.currentOldApiFilters.selectedRegion) {
-        finalApiTag = window.currentOldApiFilters.selectedRegion;
-    } else if (window.currentOldApiFilters.selectedTheme && window.currentOldApiFilters.selectedTheme !== '全部') {
-        finalApiTag = window.currentOldApiFilters.selectedTheme;
+    let finalApiTag = filters.apiTag;
+    if (filters.selectedTheme && filters.selectedTheme !== '全部' && filters.selectedTheme !== '热门') {
+        finalApiTag = filters.selectedTheme;
+    } else if (filters.selectedRegion) {
+        finalApiTag = filters.selectedRegion;
+    } else if (filters.selectedTheme && filters.selectedTheme !== '全部') {
+        finalApiTag = filters.selectedTheme;
     }
-    // If selectedTheme is empty (e.g. due to an unexpected state or if '热门' was not found),
-    // finalApiTag remains the base tag from ContentType (e.g., '电影' if ContentType is '电影').
-    
-    // 如果以上条件都不满足（例如 selectedTheme 是空字符串 '' or '全部' [though '全部' shouldn't happen]),
-    // finalApiTag 将保持为由内容类型决定的基础 tag (例如 '热门')。
-    // If selectedContentType is "全部" and no theme/region, finalApiTag is '热门' (set by content type click or default)
-    // and finalApiType is 'movie' (default for "全部" content type).
 
-    const { sort, start } = window.currentOldApiFilters;
-    const itemsPerPage = 20; 
-    
-    console.log('[Debug Old API Filter] Selections before URL:', JSON.stringify(window.currentOldApiFilters));
-    
-    // Logic for chart_top_list sort has been removed.
-    // Always use the standard old API call.
-    const effectiveSort = sort; // sort is already from window.currentOldApiFilters.sort
-    
-    console.log(`[Debug Old API Filter] Derived apiType: ${finalApiType}, Derived apiTag for URL: ${finalApiTag}, Sort: ${effectiveSort}`);
-    const oldApiUrl = `https://movie.douban.com/j/search_subjects?type=${finalApiType}&tag=${encodeURIComponent(finalApiTag)}&sort=${effectiveSort}&page_limit=${itemsPerPage}&page_start=${start}`;
-    console.log('Applying Old API Douban Filters on Filter Page (Search Subjects):', oldApiUrl);
-    const dataPromise = fetchDoubanData(oldApiUrl);
+    const { sort, start } = filters;
+    const itemsPerPage = 20;
+    const libraryType = window.libraryActiveType || sessionStorage.getItem('libraryActiveType') || '';
+    const combined = buildLibraryCombinedQuery(filters, libraryType);
+    const mixAll = libraryType === '全部' && !combined;
+    const extraChannel = LIBRARY_EXTRA_CHANNELS[libraryType];
+    const multiFetchers = extraChannel ? null : buildLibraryMultiFetchers(filters, libraryType);
+    if (!multiFetchers && !extraChannel) delete filters.multiState;
 
     try {
-        const data = await dataPromise;
+        let dataPromise;
+        if (extraChannel) {
+            dataPromise = fetchLibraryExtraChannel(libraryType, filters, isLoadingMore, requestId);
+        } else if (multiFetchers) {
+            dataPromise = fetchLibraryMultiPage(filters, multiFetchers, isLoadingMore, requestId);
+        } else if (libraryType === '短剧') {
+            dataPromise = fetchShortDramas(start, { year: filters.selectedYear });
+        } else if (combined) {
+            dataPromise = fetchNewDoubanSearch({ ...combined, start: String(start) });
+        } else if (mixAll) {
+            if (!isLoadingMore || !filters.mixOffsets) filters.mixOffsets = { movie: 0, tv: 0 };
+            const offsets = filters.mixOffsets;
+            const half = itemsPerPage / 2;
+            dataPromise = Promise.all([
+                offsets.movie < 0 ? { subjects: [] } : fetchLibraryMovieSubjects(finalApiTag, sort, half, offsets.movie),
+                offsets.tv < 0 ? { subjects: [] } : fetchLibraryTvSubjects(finalApiTag, sort, half, offsets.tv)
+            ]).then(function(results) {
+                const movies = (results[0] && results[0].subjects) || [];
+                const shows = (results[1] && results[1].subjects) || [];
+                const error = (results[0] && results[0].error) || (results[1] && results[1].error);
+                if (error && !movies.length && !shows.length) return { subjects: [], error };
+                if (!(results[0] && results[0].error)) offsets.movie = movies.length < half ? -1 : offsets.movie + movies.length;
+                if (!(results[1] && results[1].error)) offsets.tv = shows.length < half ? -1 : offsets.tv + shows.length;
+                return { subjects: mixLibrarySubjects(movies, shows), hasMore: offsets.movie >= 0 || offsets.tv >= 0 };
+            });
+        } else if (filters.apiType === 'tv') {
+            dataPromise = fetchLibraryTvSubjects(finalApiTag, sort, itemsPerPage, start);
+        } else {
+            dataPromise = fetchLibraryMovieSubjects(finalApiTag, sort, itemsPerPage, start);
+        }
 
+        const data = await dataPromise;
+        if (requestId !== libraryRequestId) return;
+        const subjects = (data && data.subjects) || [];
+
+        if (!subjects.length && data && data.error) {
+            showLibraryFailure(resultsDiv, isLoadingMore);
+            return;
+        }
         if (!isLoadingMore) resultsDiv.innerHTML = '';
 
-        if (data && data.subjects && data.subjects.length > 0) {
-            if (typeof renderDoubanSearchResultsGrid === 'function') {
-                renderDoubanSearchResultsGrid(data, resultsDiv);
-            } else {
-                console.error('renderDoubanSearchResultsGrid function not found');
-                resultsDiv.innerHTML += '<p class="col-span-full text-red-500">UI渲染错误</p>';
-            }
-            window.currentOldApiFilters.start += data.subjects.length;
-            if (countEl) countEl.textContent = isLoadingMore ? (parseInt(countEl.textContent || '0') + data.subjects.length) : data.subjects.length;
-            
-            // The chart API might not respect page_limit exactly or might return all items.
-            // For now, assume if less than itemsPerPage, it's the end.
-            if (data.subjects.length < itemsPerPage) {
-                window.noMoreSearchPageFilterItems = true;
-            }
+        if (subjects.length) {
+            renderDoubanSearchResultsGrid(data, resultsDiv);
+            filters.start = data.nextStart !== undefined ? data.nextStart : filters.start + subjects.length;
+            countEl.textContent = isLoadingMore ? (parseInt(countEl.textContent || '0') + subjects.length) : subjects.length;
+            window.noMoreSearchPageFilterItems = data.hasMore !== undefined ? !data.hasMore : subjects.length < itemsPerPage;
+            setLibraryStatus(window.noMoreSearchPageFilterItems ? 'end' : '');
         } else {
-            if (!isLoadingMore) resultsDiv.innerHTML = '<p class="col-span-full text-center text-gray-500 py-8">没有找到符合条件的内容。</p>';
-            if (countEl && !isLoadingMore) countEl.textContent = '0';
+            if (!isLoadingMore) {
+                resultsDiv.innerHTML = '<p class="col-span-full text-center text-gray-500 py-8">没有找到符合条件的内容。</p>';
+                countEl.textContent = '0';
+            }
             window.noMoreSearchPageFilterItems = true;
+            setLibraryStatus(isLoadingMore ? 'end' : '');
         }
     } catch (error) {
-        console.error('Error applying Old API Douban filters (or Chart API):', error);
-        if (!isLoadingMore) resultsDiv.innerHTML = '<p class="col-span-full text-center text-red-500 py-8">加载筛选结果失败。</p>';
+        if (requestId !== libraryRequestId) return;
+        console.warn('片库加载失败:', error);
+        showLibraryFailure(resultsDiv, isLoadingMore);
     } finally {
-        window.isLoadingSearchPageFilters = false;
-        if (loadingEl) loadingEl.style.display = 'none';
+        if (requestId === libraryRequestId) {
+            window.isLoadingSearchPageFilters = false;
+            if (typeof saveFilterPageState === 'function') saveFilterPageState();
+        }
     }
 }
 
-
 function handleSearchPageScroll() {
-    if (window.isLoadingSearchPageFilters || window.noMoreSearchPageFilterItems) {
-        return;
-    }
-
+    if (window.isLoadingSearchPageFilters || window.noMoreSearchPageFilterItems) return;
     const filterPage = document.getElementById('page-filter');
-    if (!filterPage || filterPage.classList.contains('hidden')) {
-        return; 
-    }
-
-    if ((window.innerHeight + window.scrollY) >= document.body.offsetHeight - 300) {
-        console.log("Infinite scroll triggered for Filter Page.");
-        applySearchPageFilters(true); 
-    }
+    if (!filterPage || filterPage.classList.contains('hidden')) return;
+    if (!document.querySelector('#douban-filter-items-grid .cinema-poster-card')) return;
+    applyOldApiFilters(true);
 }

@@ -1,3 +1,7 @@
+function normalizeCustomApiUrl(value) {
+    return String(value || '').trim().replace(/\/api\.php\/provide\/vod.*$/i, '').replace(/\/+$/, '');
+}
+
 // 初始化API复选框
 function initAPICheckboxes() {
     const container = document.getElementById('apiCheckboxes');
@@ -19,7 +23,7 @@ function initAPICheckboxes() {
     // 创建普通API源的复选框
     Object.keys(API_SITES).forEach(apiKey => { // Assuming API_SITES is global or defined elsewhere
         const api = API_SITES[apiKey];
-        if (api.adult) return; // 跳过成人内容API，稍后添加
+        if (api.adult || api.unavailable) return; // 跳过成人内容和已失效的片源
         
         const checked = selectedAPIs.includes(apiKey); // selectedAPIs from app_globals.js
         
@@ -42,67 +46,15 @@ function initAPICheckboxes() {
     });
     container.appendChild(normaldiv);
 
-    // 添加成人API列表
-    addAdultAPI();
-
     // 初始检查成人内容状态
     checkAdultAPIsSelected();
 }
 
-// 添加成人API列表
-function addAdultAPI() {
-    // Assuming HIDE_BUILTIN_ADULT_APIS is global or defined elsewhere
-    if (!HIDE_BUILTIN_ADULT_APIS && (localStorage.getItem('yellowFilterEnabled') === 'false')) {
-        const container = document.getElementById('apiCheckboxes');
-        if (!container) return;
-
-        // 添加成人API组标题
-        const adultdiv = document.createElement('div');
-        adultdiv.id = 'adultdiv';
-        adultdiv.className = 'grid grid-cols-2 gap-2';
-        const adultTitle = document.createElement('div');
-        adultTitle.className = 'api-group-title adult';
-        adultTitle.innerHTML = `黄色资源采集站 <span class="adult-warning">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-            </svg>
-        </span>`;
-        adultdiv.appendChild(adultTitle);
-        
-        // 创建成人API源的复选框
-        Object.keys(API_SITES).forEach(apiKey => { // Assuming API_SITES is global
-            const api = API_SITES[apiKey];
-            if (!api.adult) return; // 仅添加成人内容API
-            
-            const checked = selectedAPIs.includes(apiKey); // selectedAPIs from app_globals.js
-            
-            const checkbox = document.createElement('div');
-            checkbox.className = 'flex items-center';
-            checkbox.innerHTML = `
-                <input type="checkbox" id="api_${apiKey}" 
-                       class="form-checkbox h-3 w-3 text-blue-600 bg-[#222] border border-[#333] api-adult" 
-                       ${checked ? 'checked' : ''} 
-                       data-api="${apiKey}">
-                <label for="api_${apiKey}" class="ml-1 text-xs text-pink-400 truncate">${api.name}</label>
-            `;
-            adultdiv.appendChild(checkbox);
-            
-            // 添加事件监听器
-            checkbox.querySelector('input').addEventListener('change', function() {
-                updateSelectedAPIs();
-                checkAdultAPIsSelected();
-            });
-        });
-        container.appendChild(adultdiv);
-    }
-}
-
 // 检查是否有成人API被选中
 function checkAdultAPIsSelected() {
-    const adultBuiltinCheckboxes = document.querySelectorAll('#apiCheckboxes .api-adult:checked');
     const customApiCheckboxes = document.querySelectorAll('#customApisList .api-adult:checked'); // Assuming #customApisList exists
     
-    const hasAdultSelected = adultBuiltinCheckboxes.length > 0 || customApiCheckboxes.length > 0;
+    const hasAdultSelected = customApiCheckboxes.length > 0;
     
     const yellowFilterToggle = document.getElementById('yellowFilterToggle');
     if (!yellowFilterToggle) return;
@@ -208,7 +160,7 @@ function updateCustomApi(index) {
     const isAdultInput = document.getElementById('customApiIsAdult');
     const name = nameInput.value.trim();
     let url = urlInput.value.trim();
-    const detail = detailInput ? detailInput.value.trim() : '';
+    const detail = normalizeCustomApiUrl(detailInput ? detailInput.value : '');
     const isAdult = isAdultInput ? isAdultInput.checked : false;
     if (!name || !url) {
         if (typeof showToast === 'function') showToast('请输入API名称和链接', 'warning'); else console.warn('showToast not defined');
@@ -218,7 +170,11 @@ function updateCustomApi(index) {
         if (typeof showToast === 'function') showToast('API链接格式不正确，需以http://或https://开头', 'warning'); else console.warn('showToast not defined');
         return;
     }
-    if (url.endsWith('/')) url = url.slice(0, -1);
+    if (detail && !/^https?:\/\/.+/.test(detail)) {
+        showToast('详情链接格式不正确，需以http://或https://开头', 'warning');
+        return;
+    }
+    url = normalizeCustomApiUrl(url);
     customAPIs[index] = { name, url, detail, isAdult }; // customAPIs from app_globals.js
     localStorage.setItem('customAPIs', JSON.stringify(customAPIs));
     renderCustomAPIsList();
@@ -321,7 +277,7 @@ function addCustomApi() {
     const isAdultInput = document.getElementById('customApiIsAdult');
     const name = nameInput.value.trim();
     let url = urlInput.value.trim();
-    const detail = detailInput ? detailInput.value.trim() : '';
+    const detail = normalizeCustomApiUrl(detailInput ? detailInput.value : '');
     const isAdult = isAdultInput ? isAdultInput.checked : false;
 
     if (!name || !url) {
@@ -332,6 +288,11 @@ function addCustomApi() {
         if (typeof showToast === 'function') showToast('API链接格式不正确，需以http://或https://开头', 'warning'); else console.warn('showToast not defined');
         return;
     }
+    if (detail && !/^https?:\/\/.+/.test(detail)) {
+        showToast('详情链接格式不正确，需以http://或https://开头', 'warning');
+        return;
+    }
+    url = normalizeCustomApiUrl(url);
     if (url.endsWith('/')) {
         url = url.slice(0, -1);
     }
@@ -352,9 +313,60 @@ function addCustomApi() {
     if (typeof showToast === 'function') showToast('已添加自定义API: ' + name, 'success'); else console.log('Added custom API: ' + name);
 }
 
+function remapCustomApiCode(code, removedIndex) {
+    const match = /^custom_(\d+)$/.exec(String(code || ''));
+    if (!match) return code;
+    const current = Number(match[1]);
+    if (current === removedIndex) return 'custom_removed';
+    return current > removedIndex ? 'custom_' + (current - 1) : code;
+}
+
+// 删除自定义片源后，同步修正已保存记录里的片源编号
+function remapStoredCustomApiRefs(removedIndex) {
+    ['viewingHistory', 'videoFavorites', 'videoSubscriptions', 'currentSources'].forEach(key => {
+        try {
+            const list = JSON.parse(localStorage.getItem(key) || 'null');
+            if (!Array.isArray(list)) return;
+            list.forEach(item => {
+                if (!item) return;
+                ['sourceCode', 'source_code'].forEach(field => {
+                    if (item[field]) item[field] = remapCustomApiCode(item[field], removedIndex);
+                });
+                if (item.historyKey) item.historyKey = getHistoryItemKey(item);
+            });
+            localStorage.setItem(key, JSON.stringify(list));
+        } catch (error) {
+            console.warn('更新片源记录失败:', key, error);
+        }
+    });
+    const pattern = /custom_(\d+)/g;
+    const rewrite = text => text.replace(pattern, code => remapCustomApiCode(code, removedIndex));
+    for (let i = 0; i < sessionStorage.length; i++) {
+        const key = sessionStorage.key(i);
+        const value = sessionStorage.getItem(key);
+        if (value && value.includes('custom_')) sessionStorage.setItem(key, rewrite(value));
+    }
+    document.querySelectorAll('[data-source-code^="custom_"], [data-history-key^="custom_"]').forEach(el => {
+        if (el.dataset.sourceCode) el.dataset.sourceCode = remapCustomApiCode(el.dataset.sourceCode, removedIndex);
+        if (el.dataset.historyKey) el.dataset.historyKey = rewrite(el.dataset.historyKey);
+    });
+    if (typeof shortDramaCache !== 'undefined') {
+        shortDramaCache.clear();
+        comicDramaCache.clear();
+        shortDramaSource = null;
+        comicDramaSource = null;
+    }
+    if (typeof searchResultGroups !== 'undefined') {
+        searchResultGroups.forEach(group => group.sources.forEach(source => {
+            source.source_code = remapCustomApiCode(source.source_code, removedIndex);
+        }));
+    }
+}
+
 // 移除自定义API
 function removeCustomApi(index) {
-    if (index < 0 || index >= customAPIs.length) return; // customAPIs from app_globals.js
+    index = Number(index);
+    if (!(index >= 0 && index < customAPIs.length)) return; // customAPIs from app_globals.js
     
     const apiName = customAPIs[index].name;
     customAPIs.splice(index, 1); // customAPIs from app_globals.js
@@ -373,6 +385,8 @@ function removeCustomApi(index) {
         return id;
     });
     localStorage.setItem('selectedAPIs', JSON.stringify(selectedAPIs));
+    remapStoredCustomApiRefs(index);
+    cancelAddCustomApi();
     
     renderCustomAPIsList();
     updateSelectedApiCount();

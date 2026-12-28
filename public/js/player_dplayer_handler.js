@@ -1,10 +1,27 @@
-// DPlayer Handler Logic
+let bindPlaybackFullscreen = null;
 
-// Assumes dp, currentHls, adFilteringEnabled, autoplayEnabled, currentVideoUrl, 
-// currentVideoTitle, currentEpisodeIndex, currentEpisodes,
-// isUserSeeking, videoHasEnded, userClickedPosition are global (from player_vars.js)
-// Assumes showError, showPositionRestoreHint, setupProgressBarPreciseClicks, saveToHistory, 
-// startProgressSaveInterval, setupLongPressSpeedControl, playNextEpisode are global or imported.
+// DPlayer 销毁时不会移除挂在 document 和容器上的监听，这里统一记录并清理
+function createTrackedDPlayer(options) {
+    const listeners = [];
+    const targets = [document, window, options.container];
+    const original = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function(type, listener, opts) {
+        if (targets.includes(this)) listeners.push([this, type, listener, opts]);
+        return original.call(this, type, listener, opts);
+    };
+    let player;
+    try {
+        player = new DPlayer(options);
+    } finally {
+        EventTarget.prototype.addEventListener = original;
+    }
+    const destroy = player.destroy.bind(player);
+    player.destroy = function() {
+        listeners.splice(0).forEach(([target, type, listener, opts]) => target.removeEventListener(type, listener, opts));
+        destroy();
+    };
+    return player;
+}
 
 function initPlayer(videoUrl, sourceCode) {
     if (!videoUrl) return;
@@ -13,7 +30,6 @@ function initPlayer(videoUrl, sourceCode) {
     let hlsPlaybackStarted = false; 
     let errorDisplayedGlobal = false;
 
-    hlsPlaybackStarted = false; errorDisplayedGlobal = false;
     document.getElementById('error').style.display = 'none';
     const loadingDivInit = document.getElementById('loading');
     if(loadingDivInit) {
@@ -35,14 +51,14 @@ function initPlayer(videoUrl, sourceCode) {
         liveSyncDurationCount: 3, liveDurationInfinity: false
     };
     
-    dp = new DPlayer({
+    dp = createTrackedDPlayer({
         container: document.getElementById('player'),
-        autoplay: true, theme: '#00ccff', preload: 'auto', loop: false, lang: 'zh-cn', 
+        autoplay: true, theme: '#ffffff', preload: 'auto', loop: false, lang: 'zh-cn', 
         hotkey: true, mutex: true, volume: 0.7, screenshot: true, 
         preventClickToggle: false, airplay: true, chromecast: true,
         contextmenu: [
-            { text: '关于宇宙', link: 'https://github.com/liuluanxin/spaceTV' },
-            { text: '问题反馈', click: () => window.open('https://github.com/liuluanxin/spaceTV/issues', '_blank') }
+            { text: '关于宇宙', click: () => openExternalUrl('https://github.com/liuluanxin/spaceTV') },
+            { text: '问题反馈', click: () => openExternalUrl('https://github.com/liuluanxin/spaceTV/issues') }
         ],
         video: {
             url: videoUrl,
@@ -55,67 +71,59 @@ function initPlayer(videoUrl, sourceCode) {
                     }
                     const hls = new Hls(hlsConfig); 
                     currentHls = hls;
-                    let errorCount = 0;
-                    let bufferAppendErrorCount = 0;
-                    
+                    let recoveries = 0;
+                    let lastRecovery = 0;
+                    const fail = message => {
+                        if (currentHls !== hls) return;
+                        if (dplayerErrorTimeout) { clearTimeout(dplayerErrorTimeout); dplayerErrorTimeout = null; }
+                        if (!errorDisplayedGlobal) showError(message);
+                        errorDisplayedGlobal = true;
+                        hls.stopLoad();
+                    };
+
                     videoElement.addEventListener('playing', function() {
-                        hlsPlaybackStarted = true; 
+                        hlsPlaybackStarted = true;
                         errorDisplayedGlobal = false;
                         document.getElementById('loading').style.display = 'none';
                         document.getElementById('error').style.display = 'none';
                         if (dplayerErrorTimeout) { clearTimeout(dplayerErrorTimeout); dplayerErrorTimeout = null; }
                     });
-                    videoElement.addEventListener('timeupdate', function() { 
-                        if (videoElement.currentTime > 1) {
-                            document.getElementById('error').style.display = 'none';
-                        } 
+
+                    hls.loadSource(videoElement.src);
+                    hls.attachMedia(videoElement);
+
+                    const sourceElementForAirplay = document.createElement('source');
+                    sourceElementForAirplay.src = videoUrl;
+                    videoElement.appendChild(sourceElementForAirplay);
+                    videoElement.disableRemotePlayback = false;
+
+                    hls.on(Hls.Events.MANIFEST_PARSED, function() {
+                        videoElement.play().catch(e => console.warn('自动播放被阻止:', e));
                     });
 
-                    hls.loadSource(videoElement.src); // Use videoElement.src
-                    hls.attachMedia(videoElement);
-                    
-                    const sourceElementForAirplay = document.createElement('source'); 
-                    sourceElementForAirplay.src = videoUrl; 
-                    videoElement.appendChild(sourceElementForAirplay); 
-                    videoElement.disableRemotePlayback = false;
-                    
-                    hls.on(Hls.Events.MANIFEST_PARSED, function() { 
-                        if (autoplayEnabled) {
-                           videoElement.play().catch(e => console.warn('自动播放被阻止:', e));
+                    hls.on(Hls.Events.ERROR, function(event, data) {
+                        if (!data.fatal || currentHls !== hls) return;
+                        console.warn('HLS错误:', data.type, data.details);
+                        if (['manifestLoadError', 'manifestParsingError', 'manifestLoadTimeOut'].includes(data.details)) {
+                            fail('视频加载失败，片源可能暂时不可用');
+                            return;
                         }
-                    });
-                    
-                    hls.on(Hls.Events.ERROR, function(event, data) { 
-                        console.log('HLS事件:', event, '数据:', data);
-                        errorCount++;
-                        if (data.details === 'bufferAppendError') {
-                            bufferAppendErrorCount++;
-                            console.warn(`bufferAppendError 发生 ${bufferAppendErrorCount} 次`);
-                            if (hlsPlaybackStarted) {
-                                console.log('视频已在播放中，忽略bufferAppendError');
-                                return;
-                            }
-                            if (bufferAppendErrorCount >= 3) {
-                                hls.recoverMediaError();
-                            }
+                        const now = Date.now();
+                        if (recoveries > 3) return;
+                        if (now - lastRecovery > 60000) recoveries = 0;
+                        lastRecovery = now;
+                        recoveries++;
+                        if (recoveries > 3) {
+                            fail('播放中断，请重新加载或更换片源');
+                            return;
                         }
-                        if (data.fatal && !hlsPlaybackStarted) {
-                            console.error('致命HLS错误:', data);
-                            switch(data.type) {
-                                case Hls.ErrorTypes.NETWORK_ERROR:
-                                    console.log("尝试恢复网络错误");
-                                    hls.startLoad(); 
-                                    break;
-                                case Hls.ErrorTypes.MEDIA_ERROR:
-                                    console.log("尝试恢复媒体错误");
-                                    hls.recoverMediaError(); 
-                                    break;
-                                default:
-                                    if (errorCount > 3 && !errorDisplayedGlobal) {
-                                        showError('视频加载失败，可能是格式不兼容或源不可用 (HLS error)');
-                                    }
-                                    break;
-                            }
+                        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                            setTimeout(() => { if (currentHls === hls && recoveries <= 3) hls.startLoad(); }, 1000 * recoveries);
+                        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                            if (recoveries > 1) hls.swapAudioCodec();
+                            hls.recoverMediaError();
+                        } else {
+                            fail('视频加载失败，可能是格式不兼容或源不可用');
                         }
                     });
                     hls.on(Hls.Events.FRAG_LOADED, () => { document.getElementById('loading').style.display = 'none'; });
@@ -125,10 +133,19 @@ function initPlayer(videoUrl, sourceCode) {
         } // Explicitly no comma after video if it's the last property of DPlayer options
     });
 
-    dp.on('fullscreen', async () => { /* ... Tauri fullscreen logic ... */ });
-    dp.on('fullscreen_cancel', async () => { /* ... Tauri fullscreen_cancel logic ... */ });
-    
+    const timeoutPlayer = dp;
+    dplayerErrorTimeout = setTimeout(function() {
+        dplayerErrorTimeout = null;
+        if (dp !== timeoutPlayer || hlsPlaybackStarted) return;
+        if (dp.video && dp.video.readyState >= 1) return;
+        showError('视频加载超时，片源可能暂时不可用');
+        errorDisplayedGlobal = true;
+    }, PLAYER_CONFIG.timeout || 15000);
+
+    let metadataLoaded = false;
     dp.on('loadedmetadata', function() {
+        if (dp !== timeoutPlayer || metadataLoaded) return;
+        metadataLoaded = true;
         hlsPlaybackStarted = true; errorDisplayedGlobal = false;
         if (dplayerErrorTimeout) { clearTimeout(dplayerErrorTimeout); dplayerErrorTimeout = null; }
         document.getElementById('loading').style.display = 'none';
@@ -144,11 +161,11 @@ function initPlayer(videoUrl, sourceCode) {
             if(typeof showPositionRestoreHint === 'function') showPositionRestoreHint(savedPosition);
         } else {
             try {
-                const progressKey = 'videoProgress_' + currentVideoUrl;
+                const progressKey = 'videoProgress_' + getVideoId();
                 const progressStr = localStorage.getItem(progressKey);
                 if (progressStr && dp && dp.video && dp.video.duration > 0) {
                     const progress = JSON.parse(progressStr);
-                    if (progress && typeof progress.position === 'number' && progress.position > 10 && progress.position < dp.video.duration - 2) {
+                    if (progress && typeof progress.position === 'number' && progress.position > 10 && progress.position < dp.video.duration * 0.95) {
                         dp.seek(progress.position); 
                         resumedPlayback = true;
                         if(typeof showPositionRestoreHint === 'function') showPositionRestoreHint(progress.position);
@@ -158,10 +175,8 @@ function initPlayer(videoUrl, sourceCode) {
         }
         if (typeof applyIntroSkipAfterLoad === 'function') applyIntroSkipAfterLoad(resumedPlayback);
         
-        // Enhanced autoplay logic
-        if (autoplayEnabled && dp && dp.video && dp.video.paused) {
-            console.log('[PlayerJS] loadedmetadata: Attempting dp.play() due to autoplayEnabled.');
-            dp.play().catch(e => {
+        if (dp && dp.video && dp.video.paused) {
+            Promise.resolve(dp.play()).catch(e => {
                 console.warn("Autoplay attempt on loadedmetadata failed. This might be due to browser policy requiring user interaction.", e);
                 // Optionally, you could show a "Click to play" button if autoplay is blocked.
             });
@@ -171,21 +186,46 @@ function initPlayer(videoUrl, sourceCode) {
         if (dp && dp.video && Number.isFinite(defaultRate) && defaultRate > 0) {
             dp.video.playbackRate = defaultRate;
         }
-        if(typeof setupProgressBarSeek === 'function') setupProgressBarSeek();
-        setTimeout(saveToHistory, 3000);
+        setTimeout(() => { if (dp === timeoutPlayer) saveToHistory(); }, 3000);
         startProgressSaveInterval();
     });
 
-    dp.on('error', function() { /* ... DPlayer error handling ... */ });
+    dp.on('error', function() {
+        if (dp !== timeoutPlayer || errorDisplayedGlobal) return;
+        if (dp.video && dp.video.error && dp.video.readyState < 1) {
+            showError('视频加载失败，片源可能暂时不可用');
+            errorDisplayedGlobal = true;
+        }
+    });
     setupLongPressSpeedControl();
-    if (typeof setupLandscapeSwipeSeek === 'function') setupLandscapeSwipeSeek();
-    if (typeof setupProgressBarSeek === 'function') setupProgressBarSeek();
+    setupLandscapeSwipeSeek();
+    setupFullscreenLockSync();
+    setupProgressBarSeek();
     setupPlaybackSpeedDisplay(dp);
-    dp.on('seeking', function() { /* ... seeking logic ... */ });
-    dp.on('seeked', function() { /* ... seeked logic ... */ });
-    dp.on('ended', function() { /* ... ended logic ... */ });
-    dp.on('timeupdate', function() { if (dp.video && dp.duration > 0 && isUserSeeking && dp.video.currentTime > dp.video.duration * 0.95) videoHasEnded = false; });
-    dp.on('playing', () => { if(dp.video) dp.video.addEventListener('dblclick', () => dp.fullScreen.toggle()); });
+
+    let lastProgressSave = 0;
+    dp.on('pause', () => { if (dp === timeoutPlayer) saveCurrentProgress(); });
+    dp.on('timeupdate', () => {
+        const now = Date.now();
+        if (dp === timeoutPlayer && now - lastProgressSave > 5000) {
+            lastProgressSave = now;
+            saveCurrentProgress();
+        }
+    });
+    if (dp.video) dp.video.addEventListener('dblclick', () => { if (dp === timeoutPlayer && !controlsLocked) dp.fullScreen.toggle(); });
+    const endedPlayer = dp;
+    dp.on('ended', function() {
+        if (dp !== endedPlayer || videoHasEnded || (dp.video && dp.video.loop)) return;
+        videoHasEnded = true;
+        if (typeof saveCurrentProgress === 'function') saveCurrentProgress();
+        if (!autoplayEnabled || currentEpisodeIndex >= currentEpisodes.length - 1) return;
+        setTimeout(function() {
+            if (dp !== endedPlayer || !videoHasEnded || !autoplayEnabled) return;
+            if (typeof showToast === 'function') showToast('正在播放下一集', 'info');
+            playNextEpisode();
+        }, 800);
+    });
+    dp.on('playing', () => { videoHasEnded = false; });
 
     function formatPlaybackSpeed(rate) {
         const numericRate = Number(rate);
@@ -370,7 +410,6 @@ function initPlayer(videoUrl, sourceCode) {
         // For label, we don't want click events or toggle
         offsetYLabel.classList.add('dplayer-setting-offset-label'); // For specific styling
         offsetYLabel.querySelector('.dplayer-toggle').style.display = 'none';
-        offsetYLabel.replaceWith(offsetYLabel.cloneNode(true)); // Break event listener
         originPanel.appendChild(offsetYLabel);
         videoOffsetYSettingItems.push(offsetYLabel);
 
@@ -438,28 +477,14 @@ function initPlayer(videoUrl, sourceCode) {
         applyVideoStyles(); 
         updateActiveStates();
 
-        const translations = {
-            'zh-cn': { '默认模式': '默认模式', '画面裁剪': '画面裁剪', '画面拉伸': '画面拉伸', '垂直偏移': '垂直偏移', '返回': '返回' },
-            'zh-tw': { '默认模式': '默認模式', '画面裁剪': '畫面裁剪', '画面拉伸': '畫面拉伸', '垂直偏移': '垂直偏移', '返回': '返回' }
-        };
-        const lang = playerInstance.options.lang;
-        if (translations[lang]) {
-            for (const key in translations[lang]) {
-                if (!c[lang][key]) { 
-                    c[lang][key] = translations[lang][key];
-                }
-            }
-        }
     }
 
-    dp.on('loadedmetadata', function() { 
-        setTimeout(() => {
-            addCustomVideoViewSettings(dp);
-        }, 100); 
-    });
+    setTimeout(() => {
+        if (dp === timeoutPlayer) addCustomVideoViewSettings(dp);
+    }, 100);
 
     setTimeout(function() {
-        if (dp && dp.video && dp.video.currentTime > 0) return;
+        if (dp !== timeoutPlayer || (dp.video && dp.video.currentTime > 0)) return;
         const loadingDiv = document.getElementById('loading');
         if (loadingDiv && loadingDiv.style.display !== 'none') {
             loadingDiv.innerHTML = `
@@ -468,11 +493,10 @@ function initPlayer(videoUrl, sourceCode) {
             `; // Ensured "视频加载时间较长..." is removed
         }
     }, 10000);
-    // Tauri fullscreen binding - this was a self-invoking function, ensure it's correctly placed or called if needed.
-    // For now, assuming its internal logic is self-contained and correct as per original file.
-    // If it was (function(){ ... })(); then it's fine.
-    // If it was just a function definition, it needs to be called: initTauriFullscreen();
-    // Based on previous full file, it was a self-invoking function.
+    if (bindPlaybackFullscreen) {
+        bindPlaybackFullscreen();
+        return;
+    }
     (function(){ 
         const fsContainer = document.getElementById('playerContainer');
         if (!dp || !fsContainer) return; // Guard against dp or container not being ready
@@ -499,29 +523,33 @@ function initPlayer(videoUrl, sourceCode) {
             return window.innerHeight > window.innerWidth;
         }
 
+        function isPortraitFullscreen() {
+            return document.body.classList.contains('player-portrait-fullscreen');
+        }
+
         function syncLandscapeFallback() {
-            if (!document.body.classList.contains('dplayer-custom-fullscreen-mode') || !isPhonePlayback()) {
+            if (!document.body.classList.contains('dplayer-custom-fullscreen-mode') || !isPhonePlayback() || isPortraitFullscreen()) {
                 document.body.classList.remove('player-force-landscape');
                 return;
             }
             document.body.classList.toggle('player-force-landscape', isPortraitViewport());
         }
 
-        async function setNativeLandscape(landscape) {
+        async function setNativeLandscape(landscape, portrait) {
             const invoke = getInvoke();
             if (!invoke) return;
             try {
-                await invoke('set_playback_orientation', { landscape: landscape });
+                await invoke('set_playback_orientation', { landscape: landscape, portrait: !!portrait });
             } catch (err) {
                 console.warn('Native landscape orientation failed:', err);
             }
         }
 
-        async function lockBrowserLandscape(landscape) {
+        async function lockBrowserLandscape(landscape, portrait) {
             try {
-                if (landscape) {
+                if (landscape || portrait) {
                     if (screen.orientation && typeof screen.orientation.lock === 'function') {
-                        await screen.orientation.lock('landscape');
+                        await screen.orientation.lock(landscape ? 'landscape' : 'portrait');
                     }
                 } else if (screen.orientation && typeof screen.orientation.unlock === 'function') {
                     screen.orientation.unlock();
@@ -590,6 +618,7 @@ function initPlayer(videoUrl, sourceCode) {
             if (!dp || !dp.fullScreen || typeof dp.fullScreen.cancel !== 'function') {
                 document.body.classList.remove('dplayer-custom-fullscreen-mode');
                 document.body.classList.remove('player-force-landscape');
+                document.body.classList.remove('player-portrait-fullscreen');
                 if (isPhonePlayback()) {
                     lockBrowserLandscape(false);
                     setNativeLandscape(false);
@@ -609,11 +638,13 @@ function initPlayer(videoUrl, sourceCode) {
             pushedFullscreenHistory = true;
         }
 
+        let fullscreenExitUrl = '';
         function clearFullscreenHistory() {
             if (!pushedFullscreenHistory) return;
             pushedFullscreenHistory = false;
             if (history.state && history.state.yuzhouPlaybackFullscreen) {
                 ignoreNextFullscreenPopstate = true;
+                fullscreenExitUrl = window.location.href;
                 history.back();
             }
         }
@@ -636,9 +667,11 @@ function initPlayer(videoUrl, sourceCode) {
         window.addEventListener('popstate', function() {
             if (ignoreNextFullscreenPopstate) {
                 ignoreNextFullscreenPopstate = false;
+                if (fullscreenExitUrl) history.replaceState(history.state, '', fullscreenExitUrl);
                 return;
             }
             if (pushedFullscreenHistory || isPlayerFullscreen()) {
+                if (window.playerPageUrl) history.replaceState(history.state, '', window.playerPageUrl);
                 pushedFullscreenHistory = false;
                 cancelPlayerFullscreen();
             }
@@ -647,6 +680,20 @@ function initPlayer(videoUrl, sourceCode) {
         window.addEventListener('pagehide', function() {
             restorePortraitPlayback();
         });
+
+        async function applyPhoneFullscreenOrientation() {
+            if (landscapeFallbackTimer) {
+                clearTimeout(landscapeFallbackTimer);
+                landscapeFallbackTimer = null;
+            }
+            const portrait = isPortraitFullscreen();
+            await setNativeLandscape(!portrait, portrait);
+            await lockBrowserLandscape(!portrait, portrait);
+            if (!portrait) {
+                landscapeFallbackTimer = setTimeout(syncLandscapeFallback, 350);
+            }
+            syncLandscapeFallback();
+        }
 
         async function enterPlaybackFullscreen() {
             try {
@@ -660,24 +707,24 @@ function initPlayer(videoUrl, sourceCode) {
 
                 if (isPhonePlayback()) {
                     rememberFullscreenHistory();
-                    await setNativeLandscape(true);
-                    await lockBrowserLandscape(true);
-                    if (landscapeFallbackTimer) clearTimeout(landscapeFallbackTimer);
-                    landscapeFallbackTimer = setTimeout(syncLandscapeFallback, 350);
-                    syncLandscapeFallback();
+                    await applyPhoneFullscreenOrientation();
                 }
+                if (typeof revealLockControls === 'function') revealLockControls();
             } catch (err) {
                 console.error('Error setting Tauri window to fullscreen or web fullscreen:', err);
                 document.body.classList.add('dplayer-custom-fullscreen-mode');
                 if (isPhonePlayback()) {
                     rememberFullscreenHistory();
-                    await setNativeLandscape(true);
+                    const portrait = isPortraitFullscreen();
+                    await setNativeLandscape(!portrait, portrait);
                     syncLandscapeFallback();
                 }
+                if (typeof revealLockControls === 'function') revealLockControls();
             }
         }
 
         async function leavePlaybackFullscreen() {
+            document.body.classList.remove('player-portrait-fullscreen');
             try {
                 if (landscapeFallbackTimer) {
                     clearTimeout(landscapeFallbackTimer);
@@ -693,9 +740,11 @@ function initPlayer(videoUrl, sourceCode) {
                 await restorePortraitPlayback();
                 await exitWindowFullscreen();
                 clearFullscreenHistory();
+                document.body.classList.remove('lock-controls-visible');
             } catch (err) {
                 console.error('Error exiting Tauri window fullscreen:', err);
                 document.body.classList.remove('player-force-landscape');
+                document.body.classList.remove('lock-controls-visible');
                 restorePortraitPlayback();
                 if (document.exitFullscreen) {
                     document.exitFullscreen().catch(e => console.warn('Fallback document exit fullscreen failed:', e));
@@ -703,22 +752,32 @@ function initPlayer(videoUrl, sourceCode) {
             }
         }
 
-        dp.on('fullscreen', enterPlaybackFullscreen);
-        dp.on('webfullscreen', enterPlaybackFullscreen);
-        dp.on('fullscreen_cancel', leavePlaybackFullscreen);
-        dp.on('webfullscreen_cancel', leavePlaybackFullscreen);
+        if (isPhonePlayback()) {
+            document.body.classList.add('player-phone-playback');
+        }
 
-        const browserFullButton = (dp.template && dp.template.browserFullButton) || document.querySelector('.dplayer-full-icon');
-        if (browserFullButton && browserFullButton.dataset.phoneFullscreenBound !== '1') {
-            browserFullButton.dataset.phoneFullscreenBound = '1';
-            browserFullButton.addEventListener('click', function(event) {
+        function bindPhoneFullscreenButton(button, portrait) {
+            if (!button || button.dataset.phoneFullscreenBound === '1') return;
+            button.dataset.phoneFullscreenBound = '1';
+            if (isPhonePlayback()) {
+                const label = portrait ? '竖屏全屏' : '横屏全屏';
+                button.dataset.balloon = label;
+                button.setAttribute('aria-label', label);
+            }
+            button.addEventListener('click', function(event) {
                 if (!isPhonePlayback()) return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 if (isPlayerFullscreen()) {
-                    cancelPlayerFullscreen();
+                    if (isPortraitFullscreen() === portrait) {
+                        cancelPlayerFullscreen();
+                    } else {
+                        document.body.classList.toggle('player-portrait-fullscreen', portrait);
+                        applyPhoneFullscreenOrientation();
+                    }
                     return;
                 }
+                document.body.classList.toggle('player-portrait-fullscreen', portrait);
                 if (dp.fullScreen && typeof dp.fullScreen.request === 'function') {
                     dp.fullScreen.request('web');
                 } else {
@@ -726,6 +785,20 @@ function initPlayer(videoUrl, sourceCode) {
                 }
             }, true);
         }
+
+        bindPlaybackFullscreen = function() {
+            dp.on('fullscreen', enterPlaybackFullscreen);
+            dp.on('webfullscreen', enterPlaybackFullscreen);
+            dp.on('fullscreen_cancel', leavePlaybackFullscreen);
+            dp.on('webfullscreen_cancel', leavePlaybackFullscreen);
+            bindPhoneFullscreenButton((dp.template && dp.template.webFullButton) || document.querySelector('.dplayer-full-in-icon'), true);
+            bindPhoneFullscreenButton((dp.template && dp.template.browserFullButton) || document.querySelector('.dplayer-full-icon'), false);
+            // 全屏状态下切换剧集时保持全屏
+            if (document.body.classList.contains('dplayer-custom-fullscreen-mode') && dp.fullScreen) {
+                dp.fullScreen.request('web');
+            }
+        };
+        bindPlaybackFullscreen();
     })();
 }
 
@@ -769,7 +842,7 @@ function getM3U8KeyMethod(keyLine) {
 
 function filterAdsFromM3U8(m3u8Content, strictMode = false) {
     if (!m3u8Content) return '';
-    if (m3u8Content.indexOf('#EXT-X-STREAM-INF') !== -1) {
+    if (/#EXT-X-(STREAM-INF|MAP|BYTERANGE)/.test(m3u8Content)) {
         return m3u8Content;
     }
 
@@ -848,7 +921,7 @@ function filterAdsFromM3U8(m3u8Content, strictMode = false) {
         }
     });
 
-    if (keptIndexes.length === 0 || keptIndexes.length === segments.length) {
+    if (keptIndexes.length === 0 || keptIndexes.length === segments.length || keptIndexes.length < segments.length * 0.7) {
         return m3u8Content;
     }
 

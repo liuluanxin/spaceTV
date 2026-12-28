@@ -4,16 +4,8 @@ function isAppElementVisible(element) {
     return style.display !== 'none' && style.visibility !== 'hidden';
 }
 
-function closeCustomTagModalIfOpen() {
-    const customTagModal = document.getElementById('customTagModal');
-    if (!isAppElementVisible(customTagModal)) return false;
-    customTagModal.style.display = 'none';
-    customTagModal.classList.add('hidden');
-    return true;
-}
-
 function closeMessageBoxIfOpen() {
-    const messageBoxModal = document.getElementById('messageBoxModal');
+    const messageBoxModal = document.getElementById('showImportBoxModal') || document.getElementById('messageBoxModal');
     if (!messageBoxModal) return false;
     messageBoxModal.remove();
     return true;
@@ -33,7 +25,7 @@ function closeDetailModalIfOpen() {
 function closeAddCustomApiFormIfOpen() {
     const form = document.getElementById('addCustomApiForm');
     if (!form || form.classList.contains('hidden')) return false;
-    form.classList.add('hidden');
+    cancelAddCustomApi();
     return true;
 }
 
@@ -43,12 +35,14 @@ function hideSearchResultsIfOpen() {
     if (!searchOpen || !resultsArea || resultsArea.classList.contains('hidden')) {
         return false;
     }
+    currentSearchRequestId++;
+    clearTimeout(searchRenderTimer);
     resultsArea.classList.add('hidden');
     const results = document.getElementById('results');
     if (results) results.innerHTML = '';
     const count = document.getElementById('searchResultsCount');
     if (count) count.textContent = '0';
-    if (typeof setHomeSearchSuggestionsVisible === 'function') setHomeSearchSuggestionsVisible(true);
+    if (typeof setSearchHotVisible === 'function') setSearchHotVisible(true);
     sessionStorage.setItem('lastPageView', 'homeSearch');
     window.scrollTo(0, 0);
     return true;
@@ -101,21 +95,27 @@ function getVisibleTabId() {
 }
 
 window.handleAppBack = function handleAppBack() {
-    if (isAppElementVisible(document.getElementById('passwordModal'))) {
-        return true;
-    }
     if (isAppElementVisible(document.getElementById('disclaimerModal'))) {
         return true;
     }
-    if (closeCustomTagModalIfOpen()) return true;
     if (closeMessageBoxIfOpen()) return true;
     if (closeDetailModalIfOpen()) return true;
     if (closeAddCustomApiFormIfOpen()) return true;
 
     const loading = document.getElementById('loading');
     if (isAppElementVisible(loading)) {
+        watchRequestId++;
+        detailRequestId++;
+        currentSearchRequestId++;
+        clearTimeout(searchRenderTimer);
         if (typeof hideLoading === 'function') hideLoading();
         else loading.style.display = 'none';
+        return true;
+    }
+
+    const sheet = document.getElementById('library-filter-sheet');
+    if (sheet && !sheet.hidden && getVisibleTabId() === 'filter') {
+        closeLibraryFilterSheet();
         return true;
     }
 

@@ -1,5 +1,7 @@
 # Keep the activity methods called from Rust/JNI after release shrinking.
 -keep class com.spacetv.app.MainActivity { *; }
+-keep class com.spacetv.app.MainActivity$NativeBridge { *; }
+-keepattributes RuntimeVisibleAnnotations
 
 # Add project specific ProGuard rules here.
 # You can control the set of applied configuration files using the

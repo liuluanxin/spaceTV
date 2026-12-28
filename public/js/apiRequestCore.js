@@ -10,7 +10,6 @@
  * @throws {Error} Throws an error if the request fails or returns invalid data.
  */
 async function executeApiRequest(apiUrl, options = {}) {
-    console.log(`[JS] executeApiRequest called with apiUrl: ${apiUrl}, options:`, JSON.stringify(options));
     const {
         method = "GET",
         headers = {},
@@ -40,12 +39,12 @@ async function executeApiRequest(apiUrl, options = {}) {
                 if (asText) {
                     responseData = rustResponse.body; // Return raw text body
                 } else {
-                    const contentType = rustResponse.headers['content-type'] || rustResponse.headers['Content-Type'] || '';
-                    if (contentType.includes('application/json')) {
+                    // 多数片源以 text/html 返回 JSON，直接解析内容
+                    try {
                         responseData = JSON.parse(rustResponse.body);
-                    } else {
-                        // If not expecting text and not JSON, this is an issue.
-                        throw createApiError(`${logPrefix}API (via invoke) returned non-JSON content-type: '${contentType}' when JSON was expected. Body: ${rustResponse.body.substring(0, 200)}`);
+                    } catch (parseError) {
+                        const contentType = rustResponse.headers['content-type'] || rustResponse.headers['Content-Type'] || '';
+                        throw createApiError(`${logPrefix}API (via invoke) returned invalid JSON (content-type: '${contentType}'). Body: ${String(rustResponse.body || '').substring(0, 200)}`);
                     }
                 }
             } else {
@@ -58,7 +57,7 @@ async function executeApiRequest(apiUrl, options = {}) {
             else if (invokeError && typeof invokeError === 'object' && invokeError.error) errMsg = `${invokeError.error}${invokeError.details ? ': ' + invokeError.details : ''}`;
             else if (invokeError && invokeError.message) errMsg = invokeError.message;
             const customErr = createApiError(errMsg); // Assumes createApiError is globally available
-            if (invokeError && typeof invokeError === 'object' && invokeError.status) customErr.statusCode = invokeError.status;
+            if (invokeError && typeof invokeError === 'object' && (invokeError.statusCode || invokeError.status)) customErr.statusCode = invokeError.statusCode || invokeError.status;
             throw customErr;
         }
     } else {
@@ -87,6 +86,7 @@ async function executeApiRequest(apiUrl, options = {}) {
                 throw createApiError(errMsg, response.status);
             }
 
+            if (asText) return responseText;
             try {
                 responseData = JSON.parse(responseText);
             } catch (parseError) {
@@ -98,11 +98,6 @@ async function executeApiRequest(apiUrl, options = {}) {
                 throw createApiError(`${logPrefix}API返回了application/json类型，但JSON内容无效。错误: ${parseError.message}. 内容: ${responseText.substring(0,100)}...`);
             }
             
-            // Log if content type was not JSON but parsing succeeded (might indicate misconfigured server)
-            if (contentType && !contentType.includes('application/json')) {
-                console.warn(`[executeApiRequest] ${logPrefix}Response parsed as JSON, but Content-Type was '${contentType}'. URL: ${fetchUrlToUse}`);
-            }
-
         } catch (fetchCatchError) {
             if(timeoutId) clearTimeout(timeoutId);
             console.error(`[executeApiRequest] Catch all fetch error for ${logPrefix}request to ${fetchUrlToUse}:`, fetchCatchError, `Original URL: ${apiUrl}`);

@@ -28,8 +28,43 @@ function isSafeAppNavigationUrl(url) {
     }
 }
 
-function isDoubanOldApiOnly() {
-    return localStorage.getItem('doubanApiMode') !== 'true';
+
+function isHlsEpisodeUrl(url) {
+    return /\.m3u8(?:$|[?#])/i.test(String(url || ''));
+}
+
+function parseEpisodeGroup(group) {
+    return String(group || '').split('#').map(singleEpisodeStr => {
+        const parts = singleEpisodeStr.split('$');
+        const url = (parts.length > 1 ? parts[1] : parts[0] || '').trim();
+        if (!/^https?:\/\//i.test(url)) return null;
+        return { name: parts.length > 1 ? parts[0] : '', url: url };
+    }).filter(Boolean).map((ep, index) => ({ ...ep, index }));
+}
+
+// 多条线路时优先选择可直接播放的 m3u8 线路
+function parsePlayableEpisodes(episodesRaw, playFrom) {
+    if (!episodesRaw || typeof episodesRaw !== 'string') return [];
+    const names = String(playFrom || '').split('$$$');
+    let best = [];
+    let bestScore = -1;
+    episodesRaw.split('$$$').forEach((group, index) => {
+        const episodes = parseEpisodeGroup(group);
+        if (!episodes.length) return;
+        const hlsCount = episodes.filter(ep => isHlsEpisodeUrl(ep.url)).length;
+        const namedHls = /m3u8/i.test(names[index] || '') ? 1 : 0;
+        const score = (hlsCount / episodes.length) * 100 + namedHls;
+        if (score > bestScore) {
+            best = episodes;
+            bestScore = score;
+        }
+    });
+    return best;
+}
+
+function getEpisodeLabel(episodeData, realIndex) {
+    const name = episodeData && episodeData.name ? String(episodeData.name).trim() : '';
+    return name || `第${realIndex + 1}集`;
 }
 
 function getValidTabId(tabId) {
@@ -122,11 +157,6 @@ function dedupeViewingHistory(history) {
         deduped[existingIndex] = mergeHistoryItems(deduped[existingIndex], item);
     });
     return deduped;
-}
-
-function getMediaIdentityKey(item) {
-    if (!item) return '';
-    return [item.sourceCode || item.source_code || '', item.vodId || item.vod_id || item.id || '', item.title || ''].join('::');
 }
 
 function mediaItemsMatch(left, right) {
@@ -259,10 +289,11 @@ function bindDelegatedClicks() {
 
         const searchCard = event.target.closest('[data-action="show-details"]');
         if (searchCard) {
-            rememberPlayerReturnClick(searchCard);
+            const inModal = !!searchCard.closest('#modal');
+            if (!inModal) rememberPlayerReturnClick(searchCard);
             event.preventDefault();
             if (typeof showDetails === 'function') {
-                showDetails(searchCard.dataset.vodId, searchCard.dataset.vodName, searchCard.dataset.sourceCode);
+                showDetails(searchCard.dataset.vodId, searchCard.dataset.vodName, searchCard.dataset.sourceCode, inModal ? { sources: window.currentDetailSources } : {});
             }
             return;
         }
@@ -272,19 +303,9 @@ function bindDelegatedClicks() {
             rememberPlayerReturnClick(doubanWatchCard);
             event.preventDefault();
             if (typeof watchDoubanTitle === 'function') {
+                const coverImg = doubanWatchCard.querySelector('img[data-cover-url]') || (doubanWatchCard.closest('#home-hero') || document.createElement('div')).querySelector('img[data-cover-url]');
+                window.preferredDetailCover = { title: doubanWatchCard.dataset.title || '', cover: coverImg ? coverImg.getAttribute('data-cover-url') : '' };
                 watchDoubanTitle(doubanWatchCard.dataset.title || '');
-            }
-            return;
-        }
-
-        const doubanCard = event.target.closest('[data-action="douban-search"]');
-        if (doubanCard) {
-            rememberPlayerReturnClick(doubanCard);
-            event.preventDefault();
-            if (doubanCard.closest('#page-filter') && typeof watchDoubanTitle === 'function') {
-                watchDoubanTitle(doubanCard.dataset.title || '');
-            } else if (typeof fillAndSearchWithDouban === 'function') {
-                fillAndSearchWithDouban(doubanCard.dataset.title || '');
             }
             return;
         }

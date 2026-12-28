@@ -21,7 +21,8 @@ function showToast(message, type = 'error') {
         document.body.appendChild(toast);
     }
     
-    // 将新的toast添加到队列
+    // 连续提示时只保留最新的一条
+    toastQueue.length = 0;
     toastQueue.push({ message, type });
     
     // 如果当前没有显示中的toast，则开始显示
@@ -66,7 +67,7 @@ function showNextToast() {
         setTimeout(() => {
             showNextToast();
         }, 300);
-    }, 3000);
+    }, 2000);
 }
 
 // 添加显示/隐藏 loading 的函数
@@ -99,15 +100,6 @@ function hideLoading() {
     
     const loading = document.getElementById('loading');
     loading.style.display = 'none';
-}
-
-function updateSiteStatus(isAvailable) {
-    const statusEl = document.getElementById('siteStatus');
-    if (isAvailable) {
-        statusEl.innerHTML = '<span class="text-green-500">●</span> 可用';
-    } else {
-        statusEl.innerHTML = '<span class="text-red-500">●</span> 不可用';
-    }
 }
 
 function closeModal() {
@@ -233,13 +225,6 @@ function renderSearchHistory() {
 
 // 增加清除搜索历史功能
 function clearSearchHistory() {
-    // 密码保护校验
-    if (window.isPasswordProtected && window.isPasswordVerified) {
-        if (window.isPasswordProtected() && !window.isPasswordVerified()) {
-            showPasswordModal && showPasswordModal();
-            return;
-        }
-    }
     try {
         localStorage.removeItem(SEARCH_HISTORY_KEY);
         renderSearchHistory();
@@ -350,6 +335,7 @@ function loadViewingHistory() {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
                     </svg>
                 </button>
+                ${renderHistoryCover(item, 'history-cover')}
                 <div class="history-info">
                     <div class="history-title">${safeTitle}</div>
                     <div class="history-meta">
@@ -363,6 +349,7 @@ function loadViewingHistory() {
             </div>
         `;
     }).join('');
+    hydrateHistoryCovers(historyList, history.slice(0, 12));
     
     // 检查是否存在较多历史记录，添加底部边距确保底部按钮不会挡住内容
     if (history.length > 5) {
@@ -405,6 +392,7 @@ function renderContinueWatching() {
         return `
             <button type="button" class="continue-card" data-action="play-history" data-history-key="${escapeHtml(historyKey)}">
                 <div class="continue-card-cover">
+                    ${renderHistoryCover(item, 'continue-card-img')}
                     <div class="continue-card-overlay">
                         <span>${safeTitle}</span>
                         ${episodeText ? `<span class="continue-card-episode">${escapeHtml(episodeText)}</span>` : ''}
@@ -416,23 +404,70 @@ function renderContinueWatching() {
             </button>
         `;
     }).join('');
+    hydrateHistoryCovers(track, history);
 }
 
-function placeContinueWatchingAfterHot() {
-    const section = document.getElementById('continue-watching');
-    const container = document.getElementById('douban-recommendations-container');
-    const firstSection = container && container.querySelector('.home-tag-section');
-    if (!section || !firstSection || !firstSection.parentNode) return;
-    firstSection.parentNode.insertBefore(section, firstSection.nextSibling);
+function renderHistoryCover(item, className) {
+    const key = escapeHtml(item.historyKey || getHistoryItemKey(item));
+    const cover = isSafeHttpUrl(item.cover) ? ` data-cover-url="${escapeHtml(item.cover)}"` : '';
+    return `<img class="${className}" src="image/nomedia.png?v=yuzhou1"${cover} data-history-cover="${key}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+}
+
+const historyCoverLookups = new Set();
+
+// 旧记录没有海报时补查一次
+function hydrateHistoryCovers(root, items) {
+    if (typeof hydrateCoverImages !== 'function') return;
+    hydrateCoverImages(root);
+    if (typeof fetchVideoDetail !== 'function') return;
+    items.forEach(item => {
+        const sourceCode = item.sourceCode || item.source_code;
+        const vodId = item.vodId || item.vod_id;
+        const key = item.historyKey || getHistoryItemKey(item);
+        if (item.cover || !sourceCode || !vodId || isUnavailableApi(sourceCode) || historyCoverLookups.has(key)) return;
+        historyCoverLookups.add(key);
+        fetchVideoDetail(vodId, sourceCode).then(detail => {
+            const cover = detail && isSafeHttpUrl(detail.vod_pic) ? detail.vod_pic : '';
+            if (!cover) return;
+            const history = getViewingHistory();
+            const target = history.find(entry => (entry.historyKey || getHistoryItemKey(entry)) === key);
+            if (target) {
+                target.cover = cover;
+                localStorage.setItem('viewingHistory', JSON.stringify(history));
+            }
+            document.querySelectorAll('img[data-history-cover]').forEach(img => {
+                if (img.dataset.historyCover !== key) return;
+                img.setAttribute('data-cover-url', cover);
+                loadCoverImage(img);
+            });
+        }).catch(() => {});
+    });
 }
 
 const FAVORITES_STORAGE_KEY = 'videoFavorites';
 let currentFavoriteTarget = { title: '', vodId: '', sourceCode: '' };
 
+function normalizeFavoriteTitle(title) {
+    return String(title || '').toLowerCase().replace(/[\s·:：,，.。!！?？'"“”‘’\-—_()（）\[\]【】《》]/g, '');
+}
+
+// 同一部片换了片源也算同一条收藏
+function favoriteItemsMatch(left, right) {
+    if (!left || !right) return false;
+    if (typeof mediaItemsMatch === 'function' && mediaItemsMatch(left, right)) return true;
+    const leftTitle = normalizeFavoriteTitle(left.title);
+    return !!leftTitle && leftTitle === normalizeFavoriteTitle(right.title);
+}
+
 function getFavorites() {
     try {
         const raw = JSON.parse(localStorage.getItem(FAVORITES_STORAGE_KEY) || '[]');
-        return Array.isArray(raw) ? raw : [];
+        if (!Array.isArray(raw)) return [];
+        const list = [];
+        raw.forEach(item => {
+            if (item && !list.some(entry => favoriteItemsMatch(entry, item))) list.push(item);
+        });
+        return list;
     } catch (error) {
         return [];
     }
@@ -443,12 +478,11 @@ function saveFavorites(list) {
 }
 
 function isFavoriteTitle(title) {
-    const target = String(title || '').trim();
-    return getFavorites().some(item => item.title === target);
+    return isFavoriteItem({ title });
 }
 
 function isFavoriteItem(target) {
-    return getFavorites().some(item => typeof mediaItemsMatch === 'function' ? mediaItemsMatch(item, target) : item.title === (target && target.title));
+    return getFavorites().some(item => favoriteItemsMatch(item, target));
 }
 
 function syncModalFavoriteButton(title, vodId, sourceCode) {
@@ -464,11 +498,22 @@ function syncModalFavoriteButton(title, vodId, sourceCode) {
     btn.textContent = active ? '已收藏' : '收藏';
 }
 
+function getCurrentFavoriteInfo() {
+    const detail = window.currentDetailInfo;
+    if (detail && favoriteItemsMatch({ title: detail.title }, currentFavoriteTarget)) {
+        return { cover: detail.cover || '', remarks: detail.remarks || '', episodeCount: detail.episodeCount || 0 };
+    }
+    const history = getViewingHistory();
+    const watched = history[findHistoryItemIndex(history, currentFavoriteTarget)] || {};
+    const episodes = typeof currentEpisodes !== 'undefined' && Array.isArray(currentEpisodes) ? currentEpisodes.length : 0;
+    return { cover: watched.cover || '', remarks: '', episodeCount: episodes };
+}
+
 function toggleCurrentFavorite() {
     const title = currentFavoriteTarget.title;
     if (!title) return;
     const favorites = getFavorites();
-    const existingIndex = favorites.findIndex(item => typeof mediaItemsMatch === 'function' ? mediaItemsMatch(item, currentFavoriteTarget) : item.title === title);
+    const existingIndex = favorites.findIndex(item => favoriteItemsMatch(item, currentFavoriteTarget));
     if (existingIndex >= 0) {
         favorites.splice(existingIndex, 1);
         saveFavorites(favorites);
@@ -478,7 +523,8 @@ function toggleCurrentFavorite() {
             title,
             vodId: currentFavoriteTarget.vodId,
             sourceCode: currentFavoriteTarget.sourceCode,
-            addedAt: Date.now()
+            addedAt: Date.now(),
+            ...getCurrentFavoriteInfo()
         });
         saveFavorites(favorites);
         if (typeof showToast === 'function') showToast('已加入收藏', 'success');
@@ -487,30 +533,86 @@ function toggleCurrentFavorite() {
     if (typeof renderFavorites === 'function') renderFavorites();
 }
 
+function getFavoriteWatchStatus(item, watched) {
+    if (!watched) return '未观看';
+    const episodes = Array.isArray(watched.episodes) ? watched.episodes.length : 0;
+    const total = Math.max(Number(item.episodeCount) || 0, episodes);
+    if (total > 1) return '看到第' + (Number(watched.episodeIndex || 0) + 1) + '集';
+    const position = Number(watched.playbackPosition) || 0;
+    const duration = Number(watched.duration) || 0;
+    if (position > 0 && duration > 0) {
+        const percent = Math.min(100, Math.round(position / duration * 100));
+        return percent >= 95 ? '已看完' : '已看 ' + Math.max(1, percent) + '%';
+    }
+    return '已观看';
+}
+
+const favoriteCoverLookups = new Set();
+
+function hydrateFavoriteCovers(listEl, favorites) {
+    if (typeof hydrateCoverImages !== 'function') return;
+    hydrateCoverImages(listEl);
+    if (typeof fetchVideoDetail !== 'function') return;
+    favorites.forEach(item => {
+        const key = getHistoryItemKey(item);
+        if (item.cover || !item.vodId || !item.sourceCode || isUnavailableApi(item.sourceCode) || favoriteCoverLookups.has(key)) return;
+        favoriteCoverLookups.add(key);
+        fetchVideoDetail(item.vodId, item.sourceCode).then(detail => {
+            if (!detail) return;
+            const list = getFavorites();
+            const target = list.find(entry => favoriteItemsMatch(entry, item));
+            if (!target) return;
+            if (isSafeHttpUrl(detail.vod_pic)) target.cover = detail.vod_pic;
+            target.remarks = target.remarks || toPlainDetailText(detail.vod_remarks);
+            target.episodeCount = target.episodeCount || parsePlayableEpisodes(detail.vod_play_url, detail.vod_play_from).length;
+            saveFavorites(list);
+            if (target.cover) renderFavorites();
+        }).catch(() => {});
+    });
+}
+
 function renderFavorites() {
     const listEl = document.getElementById('favoritesList');
     if (!listEl) return;
     const favorites = getFavorites();
     if (!favorites.length) {
-        listEl.innerHTML = '<div class="text-center text-gray-500 py-8">暂无收藏</div>';
+        listEl.innerHTML = '<div class="text-center text-gray-500 py-8">还没有收藏。在详情或播放页点“收藏”，把想看或喜欢的片子存到这里。</div>';
         return;
     }
+    const history = getViewingHistory();
+    const missing = [];
     listEl.innerHTML = favorites.map(item => {
         const safeTitle = escapeHtml(item.title || '');
+        const attrs = `data-title="${safeTitle}" data-vod-id="${escapeHtml(item.vodId || '')}" data-source-code="${escapeHtml(item.sourceCode || '')}"`;
+        const watched = history[findHistoryItemIndex(history, item)];
+        const coverUrl = [item.cover, watched && watched.cover].find(url => isSafeHttpUrl(url)) || '';
+        if (!coverUrl) missing.push(item);
+        const cover = coverUrl ? ` data-cover-url="${escapeHtml(coverUrl)}"` : '';
+        const meta = [getFavoriteWatchStatus(item, watched), item.remarks].filter(Boolean).join(' · ');
         return `
-            <div class="favorite-item" data-action="open-favorite" data-title="${safeTitle}" data-vod-id="${escapeHtml(item.vodId || '')}" data-source-code="${escapeHtml(item.sourceCode || '')}">
-                <div>
+            <div class="favorite-item subscribe-item" data-action="open-favorite" ${attrs}>
+                <img class="history-cover" src="image/nomedia.png?v=yuzhou1"${cover} alt="" loading="lazy" referrerpolicy="no-referrer">
+                <div class="subscribe-info">
                     <div class="favorite-item-title">${safeTitle}</div>
-                    <div class="favorite-item-meta">点击继续观看</div>
+                    <div class="favorite-item-meta">${escapeHtml(meta)}</div>
                 </div>
-                <button type="button" data-action="delete-favorite" data-title="${safeTitle}" data-vod-id="${escapeHtml(item.vodId || '')}" data-source-code="${escapeHtml(item.sourceCode || '')}" class="text-gray-400">删除</button>
+                <button type="button" data-action="delete-favorite" ${attrs} class="text-gray-400 flex-shrink-0">删除</button>
             </div>
         `;
     }).join('');
+    hydrateFavoriteCovers(listEl, missing);
 }
 
 function openFavoriteItem(title, vodId, sourceCode) {
-    if (vodId && sourceCode && typeof showDetails === 'function') {
+    const history = getViewingHistory();
+    const watched = history[findHistoryItemIndex(history, { title, vodId, sourceCode })];
+    const watchedId = watched ? historyVodId(watched) : '';
+    const watchedSource = watched ? historySourceCode(watched) : '';
+    if (watchedId && watchedSource && !isUnavailableApi(watchedSource)) {
+        vodId = watchedId;
+        sourceCode = watchedSource;
+    }
+    if (vodId && sourceCode && !isUnavailableApi(sourceCode) && typeof showDetails === 'function') {
         showDetails(vodId, title, sourceCode);
         return;
     }
@@ -521,7 +623,7 @@ function openFavoriteItem(title, vodId, sourceCode) {
 
 function deleteFavoriteByTitle(title, vodId, sourceCode) {
     const target = { title: title || '', vodId: vodId || '', sourceCode: sourceCode || '' };
-    const favorites = getFavorites().filter(item => !(typeof mediaItemsMatch === 'function' ? mediaItemsMatch(item, target) : item.title === title));
+    const favorites = getFavorites().filter(item => !favoriteItemsMatch(item, target));
     saveFavorites(favorites);
     renderFavorites();
     if (typeof showToast === 'function') showToast('已删除收藏', 'success');
@@ -590,11 +692,34 @@ function formatPlaybackTime(seconds) {
     return `${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`;
 }
 
+function removeHistoryProgress(item) {
+    if (!item) return;
+    const urls = [item.directVideoUrl, extractDirectMediaUrl(item.url)].concat(Array.isArray(item.episodes) ? item.episodes : []);
+    urls.forEach(url => {
+        if (url) localStorage.removeItem('videoProgress_' + encodeURIComponent(url));
+    });
+}
+
+// 只保留最近的播放进度记录
+function pruneVideoProgress(limit = 100) {
+    const entries = [];
+    for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith('videoProgress_')) continue;
+        let timestamp = 0;
+        try { timestamp = Number(JSON.parse(localStorage.getItem(key)).timestamp) || 0; } catch (e) { /* drop */ }
+        entries.push({ key, timestamp });
+    }
+    if (entries.length <= limit) return;
+    entries.sort((a, b) => b.timestamp - a.timestamp).slice(limit).forEach(entry => localStorage.removeItem(entry.key));
+}
+
 // 删除单个历史记录项
 function deleteHistoryItemByKey(historyKey) {
     try {
         const history = getViewingHistory();
         const newHistory = history.filter(item => (item.historyKey || getHistoryItemKey(item)) !== historyKey);
+        history.filter(item => !newHistory.includes(item)).forEach(removeHistoryProgress);
         
         // 保存回localStorage
         localStorage.setItem('viewingHistory', JSON.stringify(newHistory));
@@ -644,24 +769,9 @@ function playFromHistory(url, title, episodeIndex, playbackPosition = 0, history
             }
         }
         
-        // 如果在历史记录中没找到，尝试使用上一个会话的集数数据
-        if (episodesList.length === 0) {
-            try {
-                const storedEpisodes = JSON.parse(localStorage.getItem('currentEpisodes') || '[]');
-                if (storedEpisodes.length > 0) {
-                    episodesList = storedEpisodes;
-                    console.log(`使用localStorage中的集数数据:`, episodesList.length);
-                }
-            } catch (e) {
-                console.error('解析currentEpisodes失败:', e);
-            }
-        }
-        
-        // 将剧集列表保存到localStorage，避免过长的URL
-        if (episodesList.length > 0) {
-            localStorage.setItem('currentEpisodes', JSON.stringify(episodesList));
-            console.log(`已将剧集列表保存到localStorage，共 ${episodesList.length} 集`);
-        }
+        localStorage.setItem('currentEpisodes', JSON.stringify(episodesList));
+        localStorage.setItem('currentEpisodeNames', JSON.stringify((historyItem && historyItem.episodeNames) || []));
+        localStorage.setItem('currentSources', '[]');
         // 构造带播放进度参数的URL
         const positionParam = playbackPosition > 10 ? `&position=${Math.floor(playbackPosition)}` : '';
         
@@ -674,7 +784,6 @@ function playFromHistory(url, title, episodeIndex, playbackPosition = 0, history
         const sourceName = historyItem && historyItem.sourceName ? `&source=${encodeURIComponent(historyItem.sourceName)}` : '';
         const vodIdParam = historyItem && (historyItem.vodId || historyItem.vod_id) ? `&id=${encodeURIComponent(historyItem.vodId || historyItem.vod_id)}` : '';
         const playerUrl = `player.html?url=${encodeURIComponent(directUrl)}&title=${encodeURIComponent(title)}&index=${episodeIndex}${positionParam}${sourceCode}${sourceName}${vodIdParam}`;
-        if (typeof savePageStateBeforePlayer === 'function') savePageStateBeforePlayer();
         showVideoPlayer(playerUrl);
     } catch (e) {
         console.error('从历史记录播放失败:', e);
@@ -686,13 +795,6 @@ function playFromHistory(url, title, episodeIndex, playbackPosition = 0, history
 
 // 添加观看历史 - 确保每个视频标题只有一条记录
 function addToViewingHistory(videoInfo) {
-    // 密码保护校验
-    if (window.isPasswordProtected && window.isPasswordVerified) {
-        if (window.isPasswordProtected() && !window.isPasswordVerified()) {
-            showPasswordModal && showPasswordModal();
-            return;
-        }
-    }
     try {
         const history = getViewingHistory();
         
@@ -705,13 +807,17 @@ function addToViewingHistory(videoInfo) {
         if (existingIndex !== -1) {
             // 存在则更新现有记录的集数和时间戳
             const existingItem = history[existingIndex];
+            if (Number(existingItem.episodeIndex || 0) !== Number(videoInfo.episodeIndex || 0)) {
+                // 换集后旧集数的进度不再适用
+                existingItem.playbackPosition = 0;
+                existingItem.duration = 0;
+            }
             existingItem.episodeIndex = videoInfo.episodeIndex;
             existingItem.timestamp = Date.now();
             
             // 确保来源信息保留
-            if (videoInfo.sourceName && !existingItem.sourceName) {
-                existingItem.sourceName = videoInfo.sourceName;
-            }
+            if (videoInfo.sourceName) existingItem.sourceName = videoInfo.sourceName;
+            if (videoInfo.cover) existingItem.cover = videoInfo.cover;
             if (videoInfo.sourceCode) existingItem.sourceCode = videoInfo.sourceCode;
             if (videoInfo.vodId) existingItem.vodId = videoInfo.vodId;
             existingItem.historyKey = videoInfo.historyKey;
@@ -726,18 +832,15 @@ function addToViewingHistory(videoInfo) {
             // 更新URL，确保能够跳转到正确的集数
             existingItem.url = videoInfo.url;
             
-            // 重要：确保episodes数据与当前视频匹配
-            // 只有当videoInfo中包含有效的episodes数据时才更新
-            if (videoInfo.episodes && Array.isArray(videoInfo.episodes) && videoInfo.episodes.length > 0) {
-                // 如果传入的集数数据与当前保存的不同，则更新
-                if (!existingItem.episodes || 
-                    !Array.isArray(existingItem.episodes) || 
-                    existingItem.episodes.length !== videoInfo.episodes.length) {
-                    console.log(`更新 "${videoInfo.title}" 的剧集数据: ${videoInfo.episodes.length}集`);
-                    existingItem.episodes = [...videoInfo.episodes]; // 使用深拷贝
+            if (Array.isArray(videoInfo.episodes) && videoInfo.episodes.length > 0) {
+                existingItem.episodes = [...videoInfo.episodes];
+                if (Array.isArray(videoInfo.episodeNames) && videoInfo.episodeNames.length === videoInfo.episodes.length) {
+                    existingItem.episodeNames = [...videoInfo.episodeNames];
+                } else if (existingItem.episodeNames && existingItem.episodeNames.length !== videoInfo.episodes.length) {
+                    delete existingItem.episodeNames;
                 }
             }
-            
+
             // 移到最前面
             history.splice(existingIndex, 1);
             history.unshift(existingItem);
@@ -763,7 +866,7 @@ function addToViewingHistory(videoInfo) {
         // 限制历史记录数量为50条
         const maxHistoryItems = 50;
         if (history.length > maxHistoryItems) {
-            history.splice(maxHistoryItems);
+            history.splice(maxHistoryItems).forEach(removeHistoryProgress);
         }
         
         // 保存到本地存储
@@ -782,7 +885,9 @@ function clearViewingHistory() {
         onConfirm: function () {
             try {
                 localStorage.removeItem('viewingHistory');
+                pruneVideoProgress(0);
                 loadViewingHistory();
+                renderContinueWatching();
                 showToast('观看历史已清空', 'success');
             } catch (e) {
                 console.error('清除观看历史失败:', e);
@@ -804,6 +909,32 @@ function getCurrentPageId() {
     return activeNavItem ? activeNavItem.dataset.page : null;
 }
 
+// 保存页面状态时去掉已加载的海报数据，恢复时再按地址加载
+function serializePageContent(element) {
+    if (!element) return '';
+    return element.innerHTML.replace(/src="(?:blob:|data:image\/)[^"]*"/g, 'src="image/nomedia.png?v=yuzhou1"');
+}
+
+function restorePageContent(element, html) {
+    element.innerHTML = html;
+    if (typeof hydrateCoverImages === 'function') hydrateCoverImages(element);
+}
+
+function storePageState(key, state) {
+    const payload = JSON.stringify(state);
+    try {
+        sessionStorage.setItem(key, payload);
+    } catch (error) {
+        if (typeof pruneDoubanApiCache === 'function') pruneDoubanApiCache();
+        try {
+            sessionStorage.setItem(key, payload);
+        } catch (retryError) {
+            console.warn('保存页面状态失败:', retryError);
+            sessionStorage.removeItem(key);
+        }
+    }
+}
+
 function saveHomePageState() {
     // This function is called when the logical current tab is 'home'.
     // It needs to determine if the main home page or the category view is active.
@@ -823,7 +954,7 @@ function saveHomePageState() {
         state.categorySourceConfig = window.currentCategorySourceConfig || null;
         state.categoryPageStart = window.currentCategoryPageStart || 0;
         const categoryGrid = document.getElementById('category-items-grid');
-        state.categoryGridHTML = categoryGrid ? categoryGrid.innerHTML : '';
+        state.categoryGridHTML = serializePageContent(categoryGrid);
         state.categoryTitle = document.getElementById('category-view-title') ? document.getElementById('category-view-title').textContent : '';
         // scrollTop is already window.pageYOffset, which applies to category view too
     } else if (typeof isHomeChannelVisible === 'function' && isHomeChannelVisible()) {
@@ -833,18 +964,22 @@ function saveHomePageState() {
         state.categorySourceConfig = window.currentCategorySourceConfig || null;
         state.categoryPageStart = window.currentCategoryPageStart || 0;
         state.noMoreCategoryItems = window.noMoreCategoryItems || false;
+        state.categoryFailed = !!document.querySelector('#home-channel-spinner [data-channel-retry]');
         const channelGrid = document.getElementById('home-channel-grid');
-        state.categoryGridHTML = channelGrid ? channelGrid.innerHTML : '';
+        state.categoryGridHTML = serializePageContent(channelGrid);
     } else {
         state.viewMode = 'main';
         const recommendationsContainer = document.getElementById('douban-recommendations-container');
-        state.homePageHTML = recommendationsContainer ? recommendationsContainer.innerHTML : '';
+        state.homePageHTML = serializePageContent(recommendationsContainer);
+        if (typeof homeHeroItems !== 'undefined') {
+            state.heroItems = homeHeroItems;
+            state.heroTitle = homeHeroSectionTitle;
+        }
         state.homePageCurrentTagIndex = window.homePageCurrentTagIndex || 0;
         state.homePageActiveTags = window.homePageActiveTags || []; // Ensure this is populated in douban_logic.js
         state.noMoreHomePageTags = window.noMoreHomePageTags || false;
     }
-    console.log('Saving Home Page State:', state);
-    sessionStorage.setItem(HOME_PAGE_STATE_KEY, JSON.stringify(state));
+    storePageState(HOME_PAGE_STATE_KEY, state);
 }
 
 function restoreHomePageState() {
@@ -857,7 +992,6 @@ function restoreHomePageState() {
     let result = { scrollHandled: false, isCategoryView: false, isHomeChannel: false, forceMainView: false };
     try {
         const state = JSON.parse(savedStateRaw);
-        console.log('Restoring Home Page State:', state);
 
         if (state.viewMode === 'channel') {
             result.isHomeChannel = true;
@@ -873,6 +1007,14 @@ function restoreHomePageState() {
             window.currentCategoryPageStart = state.categoryPageStart || 0;
             window.noMoreCategoryItems = state.noMoreCategoryItems !== undefined ? state.noMoreCategoryItems : false;
             window.isLoadingCategoryItems = false;
+            window.categoryLoadToken = (window.categoryLoadToken || 0) + 1;
+            const channelSpinner = document.getElementById('home-channel-spinner');
+            if (channelSpinner) {
+                channelSpinner.classList.toggle('hidden', !window.noMoreCategoryItems);
+                channelSpinner.innerHTML = state.categoryFailed
+                    ? '<div class="list-status">加载失败 <button type="button" data-channel-retry>重试</button></div>'
+                    : '<p class="text-gray-500">没有更多内容了</p>';
+            }
             const mainFeed = document.getElementById('home-main-feed');
             const channelFeed = document.getElementById('home-channel-feed');
             const channelGrid = document.getElementById('home-channel-grid');
@@ -917,7 +1059,7 @@ function restoreHomePageState() {
                 
                 const gridEl = document.getElementById('category-items-grid');
                 if (gridEl && state.categoryGridHTML) {
-                    gridEl.innerHTML = state.categoryGridHTML;
+                    restorePageContent(gridEl, state.categoryGridHTML);
                 } else if (gridEl) {
                     gridEl.innerHTML = ''; // Clear if no HTML
                 }
@@ -959,11 +1101,20 @@ function restoreHomePageState() {
 
             const recommendationsContainer = document.getElementById('douban-recommendations-container');
             if (recommendationsContainer && state.homePageHTML) {
-                recommendationsContainer.innerHTML = state.homePageHTML;
+                restorePageContent(recommendationsContainer, state.homePageHTML);
+                const hero = document.getElementById('home-hero');
+                if (hero && hero.querySelector('.cinema-hero-placeholder') && Array.isArray(state.heroItems) && state.heroItems.length && typeof renderHomeHeroCarousel === 'function') {
+                    renderHomeHeroCarousel(state.heroItems, state.heroTitle);
+                }
                 window.homePageCurrentTagIndex = state.homePageCurrentTagIndex;
                 window.homePageActiveTags = state.homePageActiveTags;
                 window.noMoreHomePageTags = state.noMoreHomePageTags;
                 window.isLoadingHomePageItems = false;
+                window.homeFeedToken = (window.homeFeedToken || 0) + 1;
+                window.homeFeedApiMode = 'ready';
+                const pendingSections = Array.from(recommendationsContainer.querySelectorAll('.home-tag-section')).filter(section => !section.querySelector('.cinema-poster-card') && section.textContent.includes('正在加载'));
+                pendingSections.forEach(section => section.remove());
+                if (pendingSections.length) window.homePageCurrentTagIndex = Math.max(0, (window.homePageCurrentTagIndex || 0) - pendingSections.length);
 
                 // Restore spinner if it was there and not "no more"
                 let bottomSpinner = document.getElementById('home-page-bottom-spinner');
@@ -974,10 +1125,7 @@ function restoreHomePageState() {
                          bottomSpinner.className = 'col-span-full text-center py-4';
                          recommendationsContainer.appendChild(bottomSpinner);
                     }
-                    if (bottomSpinner) {
-                        bottomSpinner.innerHTML = '<p class="text-gray-400">正在加载更多推荐...</p>';
-                        bottomSpinner.style.display = 'block';
-                    }
+                    if (bottomSpinner) bottomSpinner.style.display = 'none';
                 } else if (bottomSpinner && state.noMoreHomePageTags) {
                      bottomSpinner.innerHTML = '<p class="text-gray-500">已加载全部推荐内容</p>';
                 } else if (bottomSpinner) {
@@ -1009,39 +1157,18 @@ function saveFilterPageState() {
     const pageFilter = document.getElementById('page-filter');
     if (!pageFilter || pageFilter.classList.contains('hidden')) return;
 
-    const useOnlyOldApi = typeof isDoubanOldApiOnly === 'function' ? isDoubanOldApiOnly() : localStorage.getItem('doubanApiMode') !== 'true';
-    let stateToSave;
-
-    if (useOnlyOldApi) {
-        if (typeof window.currentOldApiFilters === 'undefined') {
-            console.warn('currentOldApiFilters not found, cannot save old API filter state.');
-            return;
-        }
-        stateToSave = {
-            scrollTop: window.pageYOffset,
-            filters: JSON.parse(JSON.stringify(window.currentOldApiFilters)),
-            resultsHTML: document.getElementById('douban-filter-items-grid') ? document.getElementById('douban-filter-items-grid').innerHTML : '',
-            resultsCount: document.getElementById('doubanFilterResultsCount') ? document.getElementById('doubanFilterResultsCount').textContent : '0',
-            noMoreItems: window.noMoreSearchPageFilterItems || false,
-            mode: 'oldApi' // Indicate this state is for old API mode
-        };
-        console.log('Saving Old API Filter Page State:', stateToSave);
-    } else {
-        if (typeof window.currentSearchPageFilters === 'undefined') {
-            console.warn('currentSearchPageFilters not found, cannot save new API filter state.');
-            return;
-        }
-        stateToSave = {
-            scrollTop: window.pageYOffset,
-            filters: JSON.parse(JSON.stringify(window.currentSearchPageFilters)),
-            resultsHTML: document.getElementById('douban-filter-items-grid') ? document.getElementById('douban-filter-items-grid').innerHTML : '',
-            resultsCount: document.getElementById('doubanFilterResultsCount') ? document.getElementById('doubanFilterResultsCount').textContent : '0',
-            noMoreItems: window.noMoreSearchPageFilterItems || false,
-            mode: 'newApi' // Indicate this state is for new API mode
-        };
-        console.log('Saving New API Filter Page State:', stateToSave);
-    }
-    sessionStorage.setItem(FILTER_PAGE_STATE_KEY, JSON.stringify(stateToSave));
+    if (typeof window.currentOldApiFilters === 'undefined') return;
+    const countEl = document.getElementById('doubanFilterResultsCount');
+    const stateToSave = {
+        scrollTop: window.pageYOffset,
+        filters: JSON.parse(JSON.stringify(window.currentOldApiFilters)),
+        resultsHTML: serializePageContent(document.getElementById('douban-filter-items-grid')),
+        resultsCount: countEl ? countEl.textContent : '0',
+        noMoreItems: window.noMoreSearchPageFilterItems || false,
+        loadMoreFailed: !!document.querySelector('#library-status [data-library-retry]'),
+        mode: 'oldApi'
+    };
+    storePageState(FILTER_PAGE_STATE_KEY, stateToSave);
 }
 
 function restoreFilterPageState() {
@@ -1051,51 +1178,23 @@ function restoreFilterPageState() {
     let scrollHandled = false; 
     try {
         const state = JSON.parse(savedStateRaw);
-        console.log('Restoring Filter Page State (mode:', state.mode, '):', state);
-        const useOnlyOldApi = typeof isDoubanOldApiOnly === 'function' ? isDoubanOldApiOnly() : localStorage.getItem('doubanApiMode') !== 'true';
-
-        // Initialize controls first, which sets defaults.
-        // The init function will itself check the API mode.
-        if (typeof initDoubanFilterControls === 'function') {
-            initDoubanFilterControls('douban-filter-controls-area'); 
-        }
-
-        if (useOnlyOldApi && state.mode === 'oldApi') {
-            if (typeof window.currentOldApiFilters !== 'undefined' && state.filters) {
-                window.currentOldApiFilters = JSON.parse(JSON.stringify(state.filters));
-                window.noMoreSearchPageFilterItems = state.noMoreItems || false;
-                window.isLoadingSearchPageFilters = false;
-                // Re-initialize UI with restored filters to update button active states
-                if (typeof initOldApiFilterUIWithMatchedButtons === 'function') {
-                    initOldApiFilterUIWithMatchedButtons('douban-filter-controls-area');
-                }
-            } else {
-                console.warn('currentOldApiFilters not available or state.filters missing for old API filter state restoration.');
-            }
-        } else if (!useOnlyOldApi && state.mode === 'newApi') {
-            if (typeof window.currentSearchPageFilters !== 'undefined' && state.filters) {
-                window.currentSearchPageFilters = JSON.parse(JSON.stringify(state.filters));
-                window.noMoreSearchPageFilterItems = state.noMoreItems || false;
-                window.isLoadingSearchPageFilters = false;
-                if (typeof updateAllButtonActiveStates === 'function') {
-                    updateAllButtonActiveStates();
-                }
-            } else {
-                console.warn('currentSearchPageFilters not available or state.filters missing for new API filter state restoration.');
-            }
-        } else {
-            console.warn('Filter state mode mismatch or unknown mode. API mode is', useOnlyOldApi ? 'old' : 'new', 'but saved state mode is', state.mode);
-            // If modes mismatch, don't restore filters, let initDoubanFilterControls set defaults.
-            // But still try to restore HTML and scroll if they exist.
-        }
+        if (state.mode !== 'oldApi' || !state.filters) return false;
+        if (typeof initDoubanFilterControls === 'function') initDoubanFilterControls();
+        window.noMoreSearchPageFilterItems = state.noMoreItems || false;
+        window.isLoadingSearchPageFilters = false;
+        if (typeof libraryRequestId !== 'undefined') libraryRequestId++;
 
         const resultsGrid = document.getElementById('douban-filter-items-grid');
         if (resultsGrid && state.resultsHTML) {
-            resultsGrid.innerHTML = state.resultsHTML;
+            restorePageContent(resultsGrid, state.resultsHTML);
         } else if (resultsGrid) {
             resultsGrid.innerHTML = '<p class="col-span-full text-center text-gray-500 py-8">请选择筛选条件</p>';
         }
 
+        if (typeof setLibraryStatus === 'function') {
+            const hasCards = resultsGrid && resultsGrid.querySelector('.cinema-poster-card');
+            setLibraryStatus(hasCards && window.noMoreSearchPageFilterItems ? (state.loadMoreFailed ? 'error' : 'end') : '');
+        }
         const countEl = document.getElementById('doubanFilterResultsCount');
         if (countEl && state.resultsCount) {
             countEl.textContent = state.resultsCount;
@@ -1104,6 +1203,9 @@ function restoreFilterPageState() {
         if (typeof state.scrollTop === 'number') {
             window.scrollTo(0, state.scrollTop);
             scrollHandled = true;
+        }
+        if (scrollHandled && resultsGrid && !resultsGrid.querySelector('.cinema-poster-card') && resultsGrid.textContent.includes('正在加载筛选结果') && typeof applySearchPageFilters === 'function') {
+            applySearchPageFilters();
         }
 
     } catch (e) {
@@ -1140,48 +1242,9 @@ function restoreNewPageState(pageId) {
     return { scrollHandled: false, isCategoryView: false }; // Default for other pages or if no specific restoration
 }
 
-let homeSearchSuggestionsLoaded = false;
-
 function isHomeSearchOpen() {
     const panel = document.getElementById('home-search-panel');
     return !!(panel && !panel.classList.contains('hidden'));
-}
-
-function setHomeSearchSuggestionsVisible(visible) {
-    const suggestions = document.getElementById('home-search-suggestions');
-    if (suggestions) suggestions.classList.toggle('hidden', !visible);
-}
-
-async function loadHomeSearchSuggestions() {
-    const movieTrack = document.getElementById('home-search-latest-movies');
-    const tvTrack = document.getElementById('home-search-latest-tv');
-    if (!movieTrack || !tvTrack) return;
-    if (homeSearchSuggestionsLoaded) return;
-
-    if (localStorage.getItem('doubanEnabled') !== 'true') {
-        movieTrack.innerHTML = '<div class="text-gray-400 p-4">豆瓣推荐已关闭</div>';
-        tvTrack.innerHTML = '<div class="text-gray-400 p-4">豆瓣推荐已关闭</div>';
-        return;
-    }
-
-    const movieUrl = 'https://movie.douban.com/j/search_subjects?type=movie&tag=' + encodeURIComponent('最新') + '&sort=time&page_limit=12&page_start=0';
-    const tvUrl = 'https://movie.douban.com/j/search_subjects?type=tv&tag=' + encodeURIComponent('最新') + '&sort=time&page_limit=12&page_start=0';
-
-    try {
-        const [movieData, tvData] = await Promise.all([
-            typeof fetchDoubanData === 'function' ? fetchDoubanData(movieUrl) : Promise.resolve(null),
-            typeof fetchDoubanData === 'function' ? fetchDoubanData(tvUrl) : Promise.resolve(null)
-        ]);
-        if (typeof renderDoubanCardsAsCarousel === 'function') {
-            renderDoubanCardsAsCarousel(movieData, movieTrack, 'movie', '最新');
-            renderDoubanCardsAsCarousel(tvData, tvTrack, 'tv', '最新');
-        }
-        homeSearchSuggestionsLoaded = true;
-    } catch (error) {
-        console.error('加载最新推荐失败:', error);
-        movieTrack.innerHTML = '<div class="text-red-400 p-4">最新电影加载失败</div>';
-        tvTrack.innerHTML = '<div class="text-red-400 p-4">最新电视剧加载失败</div>';
-    }
 }
 
 function openHomeSearch(options = {}) {
@@ -1190,6 +1253,7 @@ function openHomeSearch(options = {}) {
     const browse = document.getElementById('home-content-area');
     const panel = document.getElementById('home-search-panel');
     const cancelBtn = document.getElementById('homeSearchCancel');
+    const wasOpen = isHomeSearchOpen();
     if (pageHome) pageHome.classList.remove('hidden');
     if (categoryView) categoryView.classList.add('hidden');
     if (browse) browse.classList.add('hidden');
@@ -1206,13 +1270,15 @@ function openHomeSearch(options = {}) {
 
     if (typeof renderSearchHistory === 'function') renderSearchHistory();
     const resultsArea = document.getElementById('resultsArea');
-    const restored = typeof restoreSavedSearchResults === 'function' && restoreSavedSearchResults();
+    const currentQuery = document.getElementById('searchInput');
+    const clearedInput = wasOpen && currentQuery && !currentQuery.value.trim();
+    const restored = !clearedInput && typeof restoreSavedSearchResults === 'function' && restoreSavedSearchResults();
     const hasResults = restored || (resultsArea && !resultsArea.classList.contains('hidden') && document.getElementById('results') && document.getElementById('results').children.length);
     if (resultsArea && hasResults) resultsArea.classList.remove('hidden');
-    setHomeSearchSuggestionsVisible(!hasResults);
-    if (!hasResults) loadHomeSearchSuggestions();
-    const currentQuery = document.getElementById('searchInput');
-    if (typeof updateSearchCandidates === 'function') {
+    const showingResults = hasResults && currentQuery && currentQuery.value.trim() === sessionStorage.getItem('lastSearchQuery');
+    if (showingResults && typeof cancelSearchCandidates === 'function') {
+        cancelSearchCandidates();
+    } else if (typeof updateSearchCandidates === 'function') {
         updateSearchCandidates();
     } else if (typeof hideSearchCandidates === 'function') {
         hideSearchCandidates();
@@ -1245,7 +1311,6 @@ function closeHomeSearch() {
         input.blur();
     }
     if (typeof hideSearchCandidates === 'function') hideSearchCandidates();
-    setHomeSearchSuggestionsVisible(true);
     sessionStorage.setItem('lastPageView', 'doubanHome');
     sessionStorage.removeItem('lastSearchQuery');
     sessionStorage.removeItem('lastSearchResults');
@@ -1264,6 +1329,8 @@ function navigateToTab(pageId) {
     if (previousPageId && previousPageId !== pageId) { // Only save if navigating away
         saveCurrentPageState(previousPageId);
     }
+
+    if (pageId !== 'filter' && typeof closeLibraryFilterSheet === 'function') closeLibraryFilterSheet();
 
     // Hide all page content
     document.querySelectorAll('.page-content').forEach(page => {
@@ -1326,14 +1393,17 @@ function navigateToTab(pageId) {
         if (typeof renderFavorites === 'function') renderFavorites();
     } else if (pageId === 'subscribe') {
         if (typeof renderSubscriptions === 'function') renderSubscriptions();
+        if (typeof checkSubscriptionUpdates === 'function') checkSubscriptionUpdates(true);
     } else if (pageId === 'discover') {
         if (typeof initDiscoverPage === 'function') initDiscoverPage();
     } else if (pageId === 'settings') {
         if (typeof closeMineSection === 'function') closeMineSection();
+        if (typeof syncMineStats === 'function') syncMineStats();
+        if (typeof checkForAppUpdate === 'function') checkForAppUpdate();
     } else if (pageId === 'filter' && !restorationResult.scrollHandled) { 
         // If filter state wasn't restored (scrollHandled would be false)
         if (typeof initDoubanFilterControls === 'function') {
-            initDoubanFilterControls('douban-filter-controls-area'); 
+            initDoubanFilterControls(); 
         }
         if (typeof applySearchPageFilters === 'function') {
             applySearchPageFilters(); 
@@ -1341,6 +1411,7 @@ function navigateToTab(pageId) {
     }
     if (pageId === 'filter' && typeof renderLibraryChrome === 'function') {
         renderLibraryChrome();
+        if (typeof ensureLibraryChannel === 'function') ensureLibraryChannel();
     } else if (pageId === 'home' && !restorationResult.scrollHandled && !restorationResult.isCategoryView && !restorationResult.isHomeChannel) { 
         // If home state wasn't restored AND it wasn't restored to category view, init main home.
         // This case is hit when homePageState was cleared (e.g., by API mode change),
@@ -1388,22 +1459,40 @@ function navigateToTab(pageId) {
 
 // Initialize navigation and set up event listeners for nav items
 function initializeNavigation() {
+    if (!document.getElementById('bottomNav')) return;
     const navItems = document.querySelectorAll('#bottomNav .nav-item');
     navItems.forEach(item => {
         item.addEventListener('click', () => {
             const pageId = item.dataset.page;
             if (pageId === 'home') {
+                const previousPage = getCurrentPageId();
+                const wasHome = previousPage === 'home';
                 sessionStorage.setItem('lastPageView', 'doubanHome');
                 if (typeof closeHomeSearch === 'function') closeHomeSearch();
-                // If Home button is clicked, always force a reset to the main home view
-                sessionStorage.removeItem(HOME_PAGE_STATE_KEY); 
-                // Also clear Douban API caches to ensure fresh data if API mode changed elsewhere
-                for (let i = 0; i < sessionStorage.length; i++) {
-                    const key = sessionStorage.key(i);
-                    if (key && key.startsWith('douban_api_cache_')) {
-                        sessionStorage.removeItem(key);
-                        i--; 
-                    }
+                sessionStorage.removeItem(HOME_PAGE_STATE_KEY);
+                const feed = document.getElementById('douban-recommendations-container');
+                const mode = 'ready';
+                if (typeof closeLibraryFilterSheet === 'function') closeLibraryFilterSheet();
+                if (feed && feed.querySelector('.home-tag-section .cinema-poster-card') && window.homeFeedApiMode === mode &&
+                    localStorage.getItem('doubanEnabled') === 'true' && typeof showHomeMainFeed === 'function') {
+                    if (previousPage && !wasHome) saveCurrentPageState(previousPage);
+                    document.querySelectorAll('.page-content').forEach(page => page.classList.toggle('hidden', page.id !== 'page-home'));
+                    document.querySelectorAll('#bottomNav .nav-item').forEach(nav => {
+                        const active = nav.dataset.page === 'home';
+                        nav.classList.toggle('active', active);
+                        nav.setAttribute('aria-current', active ? 'page' : 'false');
+                    });
+                    sessionStorage.setItem('activeTab', 'home');
+                    sessionStorage.setItem('doubanState', JSON.stringify({ doubanType: window.doubanMovieTvCurrentSwitch, selectedTag: '__HOME__' }));
+                    window.categoryLoadToken = (window.categoryLoadToken || 0) + 1;
+                    window.currentCategoryViewTag = '';
+                    window.currentCategoryViewType = '';
+                    window.currentCategorySourceConfig = null;
+                    showHomeMainFeed();
+                    if (typeof renderDoubanTags === 'function') renderDoubanTags(window.homepageTopNavTags, true);
+                    renderContinueWatching();
+                    window.scrollTo({ top: 0, behavior: wasHome ? 'smooth' : 'auto' });
+                    return;
                 }
             }
             navigateToTab(pageId);
@@ -1413,9 +1502,6 @@ function initializeNavigation() {
     const searchInput = document.getElementById('searchInput');
     if (searchInput && !searchInput.dataset.homeSearchBound) {
         searchInput.dataset.homeSearchBound = 'true';
-        searchInput.addEventListener('focus', function() {
-            if (typeof openHomeSearch === 'function') openHomeSearch();
-        });
         searchInput.addEventListener('click', function() {
             if (typeof openHomeSearch === 'function') openHomeSearch();
         });
@@ -1473,6 +1559,8 @@ function clearLocalStorage() {
     document.getElementById('confirmBoxModal').addEventListener('click', function () {
         // 清除所有localStorage数据
         localStorage.clear();
+        sessionStorage.clear();
+        if (window.caches) caches.delete('spacetv-covers-v1').catch(() => {});
         
         // 清除所有cookie
         const cookies = document.cookie.split(";");
@@ -1483,19 +1571,7 @@ function clearLocalStorage() {
             document.cookie = name + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";
         }
         
-        modal.innerHTML = `
-            <div class="bg-[#191919] rounded-lg p-6 max-w-md w-full max-h-[90vh] overflow-y-auto relative">
-                <button id="closeBoxModal" class="absolute top-4 right-4 text-gray-400 hover:text-white text-xl">&times;</button>
-                
-                <h3 class="text-xl font-bold text-white mb-4">提示</h3>
-                
-                <div class="mb-4">
-                    <div class="text-sm font-medium text-gray-300 mb-4">页面缓存和Cookie已清除，3 秒后自动刷新本页面。</div>
-                </div>
-            </div>`;
-        setTimeout(() => {
-            window.location.reload();
-        }, 3000);
+        window.location.reload();
     });
 
     // 添加事件监听器 - 取消按钮
@@ -1580,10 +1656,11 @@ function showImportBox(fun) {
 
     dropZone.addEventListener('drop', (e) => {
         e.preventDefault();
-        fun(e.dataTransfer.files[0]);
+        if (e.dataTransfer.files[0]) fun(e.dataTransfer.files[0]);
     });
 
     fileInput.addEventListener('change', (e) => {
-        fun(fileInput.files[0]);
+        if (fileInput.files[0]) fun(fileInput.files[0]);
+        fileInput.value = '';
     });
 }

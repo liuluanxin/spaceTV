@@ -12,44 +12,28 @@ function filterSearchResults(results) {
 
 async function fetchSearchJson(apiUrl) {
     const timeoutSecs = Math.floor((AGGREGATED_SEARCH_CONFIG && AGGREGATED_SEARCH_CONFIG.timeout) / 1000) || 8;
-    if (typeof executeApiRequest === 'function') {
-        try {
-            return await executeApiRequest(apiUrl, {
-                headers: API_CONFIG.search.headers,
-                timeoutSecs: timeoutSecs
-            });
-        } catch (error) {
-            console.warn('executeApiRequest 搜索失败，尝试备用请求:', error);
-        }
-    }
+    return executeApiRequest(apiUrl, {
+        headers: API_CONFIG.search.headers,
+        timeoutSecs: timeoutSecs
+    });
+}
 
-    if (tauriConstants && tauriConstants.invoke) {
-        const rustResponse = await tauriConstants.invoke('make_http_request', {
-            options: {
-                url: apiUrl,
-                method: 'GET',
-                headers: API_CONFIG.search.headers,
-                timeout_secs: timeoutSecs
-            }
-        });
-        if (!(rustResponse.status >= 200 && rustResponse.status < 300)) {
-            throw new Error('搜索请求失败: ' + rustResponse.status);
-        }
-        return JSON.parse(rustResponse.body);
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutSecs * 1000);
+function saveSearchResults(results) {
+    const compact = results.map(item => ({
+        vod_id: item.vod_id,
+        vod_name: item.vod_name,
+        vod_pic: item.vod_pic,
+        vod_year: item.vod_year,
+        vod_remarks: item.vod_remarks,
+        type_name: item.type_name,
+        source_name: item.source_name,
+        source_code: item.source_code,
+        playable: isPlayableSearchItem(item)
+    }));
     try {
-        const response = await fetch(apiUrl, {
-            method: 'GET',
-            headers: API_CONFIG.search.headers,
-            signal: controller.signal
-        });
-        if (!response.ok) throw new Error('搜索请求失败: ' + response.status);
-        return await response.json();
-    } finally {
-        clearTimeout(timeoutId);
+        sessionStorage.setItem('lastSearchResults', JSON.stringify(compact));
+    } catch (error) {
+        console.warn('保存搜索结果失败:', error);
     }
 }
 
@@ -62,10 +46,67 @@ function scheduleSearchRender(results) {
     }, 160);
 }
 
+let searchResultGroups = [];
+
+function normalizeSearchTitle(title) {
+    return String(title || '').toLowerCase().replace(/[\s·:：,，.。!！?？'"“”‘’\-—_()（）\[\]【】《》]/g, '');
+}
+
+function getSearchRelevance(title, query) {
+    const name = normalizeSearchTitle(title);
+    const target = normalizeSearchTitle(query);
+    if (!target || !name) return 0;
+    if (name === target) return 1000;
+    const coverage = target.length / Math.max(name.length, target.length);
+    if (name.startsWith(target)) return 600 + coverage * 100;
+    if (name.includes(target)) return 400 + coverage * 100;
+    if (target.includes(name)) return 200 + (name.length / target.length) * 100;
+    let hits = 0;
+    for (const ch of new Set(target)) if (name.includes(ch)) hits++;
+    return hits;
+}
+
+function isPlayableSearchItem(item) {
+    if (item.playable !== undefined) return !!item.playable;
+    if (!item.vod_play_url) return false;
+    return /\.m3u8/i.test(item.vod_play_url);
+}
+
+// 同一部片合并成一条结果，并按匹配程度排序
+function groupSearchResults(results, query) {
+    const groups = new Map();
+    results.forEach((item, order) => {
+        const name = normalizeSearchTitle(item.vod_name);
+        const year = /^\d{4}$/.test(String(item.vod_year || '')) ? String(item.vod_year) : '';
+        let key = name + '|' + year;
+        if (!groups.has(key)) {
+            const sameName = Array.from(groups.keys()).find(k => k.startsWith(name + '|') && (!year || k === name + '|'));
+            if (sameName) key = sameName;
+        }
+        if (!groups.has(key)) groups.set(key, { order, sources: [], score: getSearchRelevance(item.vod_name, query) });
+        const group = groups.get(key);
+        if (!group.sources.some(source => source.source_code === item.source_code)) group.sources.push(item);
+    });
+    return Array.from(groups.values()).map(group => {
+        group.sources.sort((a, b) => isPlayableSearchItem(b) - isPlayableSearchItem(a));
+        group.item = group.sources[0];
+        const covers = Array.from(new Set(group.sources.map(source => source.vod_pic).filter(url => /^https?:\/\//i.test(String(url || '')))));
+        group.cover = covers[0] || '';
+        group.coverFallbacks = covers.slice(1, 4);
+        return group;
+    }).sort((a, b) => (b.score - a.score) || (b.sources.length - a.sources.length) || (a.order - b.order));
+}
+
+function getSearchGroupSources(vodId, sourceCode) {
+    const group = searchResultGroups.find(entry => entry.sources.some(source => String(source.vod_id) === String(vodId) && source.source_code === sourceCode));
+    return group ? group.sources : [];
+}
+
 function renderSearchResults(results, options) {
     const resultsDiv = document.getElementById('results');
     const searchResultsCount = document.getElementById('searchResultsCount');
-    if (searchResultsCount) searchResultsCount.textContent = String(results.length);
+    searchResultGroups = groupSearchResults(results, sessionStorage.getItem('lastSearchQuery') || '');
+    if (searchResultsCount) searchResultsCount.textContent = String(searchResultGroups.length);
     if (!resultsDiv) return;
 
     if (!results.length) {
@@ -84,14 +125,16 @@ function renderSearchResults(results, options) {
         return;
     }
 
-    resultsDiv.innerHTML = results.map(item => {
+    resultsDiv.innerHTML = searchResultGroups.map(group => {
+        const item = group.item;
         const safeId = item.vod_id ? String(item.vod_id).replace(/[^\w-]/g, '') : '';
         const safeName = escapeHtml(item.vod_name || '');
         const sourceCode = escapeHtml(item.source_code || '');
-        const sourceInfo = item.source_name
-            ? `<span class="bg-[#222] text-xs px-1.5 py-0.5 rounded-full">${escapeHtml(item.source_name)}</span>`
+        const sourceLabel = group.sources.length > 1 ? `${item.source_name || ''} 等${group.sources.length}个片源` : (item.source_name || '');
+        const sourceInfo = sourceLabel
+            ? `<span class="bg-[#222] text-xs px-1.5 py-0.5 rounded-full">${escapeHtml(sourceLabel)}</span>`
             : '';
-        const coverUrl = isSafeHttpUrl(item.vod_pic) ? item.vod_pic : '';
+        const coverUrl = group.cover;
         const hasCover = !!coverUrl;
         return `
             <div class="card-hover bg-[#111] rounded-lg overflow-hidden cursor-pointer transition-all hover:scale-[1.02] h-full shadow-sm hover:shadow-md"
@@ -102,7 +145,7 @@ function renderSearchResults(results, options) {
                 <div class="flex h-full">
                     ${hasCover ? `
                     <div class="relative flex-shrink-0 search-card-img-container">
-                        <img src="image/nomedia.png?v=yuzhou1" data-cover-url="${escapeHtml(coverUrl)}" alt="${safeName}"
+                        <img src="${(typeof doubanCoverCache !== 'undefined' && doubanCoverCache.get(coverUrl)) || 'image/nomedia.png?v=yuzhou1'}" data-cover-url="${escapeHtml(coverUrl)}"${group.coverFallbacks.length ? ` data-cover-fallbacks="${escapeHtml(JSON.stringify(group.coverFallbacks))}"` : ''} alt="${safeName}"
                              class="h-full w-full object-cover transition-transform hover:scale-110"
                              loading="lazy" referrerpolicy="no-referrer">
                         <div class="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent"></div>
@@ -136,7 +179,7 @@ function renderSearchResults(results, options) {
     }
 }
 
-async function searchSource(apiId, query) {
+async function searchSource(apiId, query, options = {}) {
     let apiName;
     let apiBaseUrl;
 
@@ -165,7 +208,7 @@ async function searchSource(apiId, query) {
         api_url: apiId.startsWith('custom_') ? apiBaseUrl : undefined
     }));
 
-    const maxPages = Math.min(API_CONFIG.search.maxPages || 2, 2);
+    const maxPages = options.firstPageOnly ? 1 : Math.min(API_CONFIG.search.maxPages || 2, 2);
     const pageCount = data.pagecount || 1;
     const pagesToFetch = Math.min(pageCount - 1, maxPages - 1);
     if (pagesToFetch > 0) {
@@ -195,13 +238,6 @@ async function searchSource(apiId, query) {
 }
 
 async function search() {
-    if (window.isPasswordProtected && window.isPasswordVerified) {
-        if (window.isPasswordProtected() && !window.isPasswordVerified()) {
-            if (typeof showPasswordModal === 'function') showPasswordModal();
-            return;
-        }
-    }
-
     const query = document.getElementById('searchInput').value.trim().substring(0, (SECURITY_CONFIG && SECURITY_CONFIG.maxQueryLength) || 100);
     if (!query) {
         if (typeof openHomeSearch === 'function') openHomeSearch({ focus: true });
@@ -223,13 +259,15 @@ async function search() {
 
     const resultsAreaEl = document.getElementById('resultsArea');
     if (resultsAreaEl) resultsAreaEl.classList.remove('hidden');
-    if (typeof setHomeSearchSuggestionsVisible === 'function') setHomeSearchSuggestionsVisible(false);
-    hideSearchCandidates();
+    cancelSearchCandidates();
 
     let allResults = [];
     let finishedCount = 0;
     let failedCount = 0;
-    renderSearchResults([]);
+    const resultsDiv = document.getElementById('results');
+    if (resultsDiv) resultsDiv.innerHTML = '';
+    const countEl = document.getElementById('searchResultsCount');
+    if (countEl) countEl.textContent = '0';
 
     try {
         await Promise.all(selectedAPIs.map(async apiId => {
@@ -240,7 +278,7 @@ async function search() {
                     allResults = allResults.concat(sourceResults);
                     const visibleResults = filterSearchResults(allResults);
                     scheduleSearchRender(visibleResults);
-                    sessionStorage.setItem('lastSearchResults', JSON.stringify(visibleResults));
+                    saveSearchResults(visibleResults);
                     if (typeof hideLoading === 'function') hideLoading();
                 }
             } catch (error) {
@@ -252,7 +290,7 @@ async function search() {
                     clearTimeout(searchRenderTimer);
                     const visibleResults = filterSearchResults(allResults);
                     renderSearchResults(visibleResults, { failed: !visibleResults.length && failedCount === selectedAPIs.length });
-                    sessionStorage.setItem('lastSearchResults', JSON.stringify(visibleResults));
+                    saveSearchResults(visibleResults);
                     if (typeof hideLoading === 'function') hideLoading();
                 }
             }
@@ -267,6 +305,13 @@ async function search() {
 
 let searchCandidateRequestId = 0;
 let searchCandidateTimer = null;
+
+function cancelSearchCandidates() {
+    clearTimeout(searchCandidateTimer);
+    searchCandidateRequestId++;
+    hideSearchCandidates();
+    setSearchHotVisible(false);
+}
 
 function hideSearchCandidates() {
     const box = document.getElementById('home-search-candidates');
@@ -316,7 +361,7 @@ async function fetchRemoteSearchCandidates(query) {
             }
             if (!apiBaseUrl || (typeof isSafeHttpUrl === 'function' && !isSafeHttpUrl(apiBaseUrl))) return;
             const data = await fetchSearchJson(apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query));
-            const list = data && Array.isArray(data.list) ? data.list : [];
+            const list = filterSearchResults(data && Array.isArray(data.list) ? data.list : []);
             list.slice(0, 8).forEach(function(item) {
                 if (!item || !item.vod_name) return;
                 collected.push({
@@ -339,6 +384,7 @@ function renderSearchCandidates(items, query) {
         return;
     }
     box.classList.remove('hidden');
+    box.classList.toggle('is-recent', query === 'recent');
     if (!items.length) {
         box.innerHTML = '<div class="home-search-candidate-empty">没有找到相近片名，可以继续输入，或直接点搜索</div>';
         return;
@@ -346,7 +392,7 @@ function renderSearchCandidates(items, query) {
     box.innerHTML = items.map(function(item) {
         const title = typeof escapeHtml === 'function' ? escapeHtml(item.title) : item.title;
         const meta = typeof escapeHtml === 'function' ? escapeHtml(item.meta || '') : (item.meta || '');
-        return '<button type="button" class="home-search-candidate" data-candidate-title="' + title + '">' +
+        return '<button type="button" class="home-search-candidate" data-candidate-title="' + title + '" title="' + (meta || title) + '">' +
             '<span class="home-search-candidate-title">' + title + '</span>' +
             (meta ? '<span class="home-search-candidate-meta">' + meta + '</span>' : '') +
             '</button>';
@@ -369,11 +415,12 @@ async function updateSearchCandidates() {
     const input = document.getElementById('searchInput');
     const query = input ? input.value.trim().substring(0, (SECURITY_CONFIG && SECURITY_CONFIG.maxQueryLength) || 100) : '';
     const requestId = ++searchCandidateRequestId;
+    setSearchHotVisible(!query);
     if (!query) {
-        const recentItems = collectLocalSearchCandidates('');
+        // 最近搜索已在上方单独显示
+        const recentItems = collectLocalSearchCandidates('').filter(function(item) { return item.meta !== '最近搜索'; });
         if (recentItems.length) renderSearchCandidates(recentItems.slice(0, 8), 'recent');
         else hideSearchCandidates();
-        if (typeof setHomeSearchSuggestionsVisible === 'function') setHomeSearchSuggestionsVisible(true);
         return;
     }
 
@@ -381,11 +428,21 @@ async function updateSearchCandidates() {
         openHomeSearch();
     }
     const resultsArea = document.getElementById('resultsArea');
-    if (resultsArea) resultsArea.classList.add('hidden');
-    if (typeof setHomeSearchSuggestionsVisible === 'function') setHomeSearchSuggestionsVisible(false);
+    if (resultsArea && !resultsArea.classList.contains('hidden')) {
+        currentSearchRequestId++;
+        clearTimeout(searchRenderTimer);
+        resultsArea.classList.add('hidden');
+    }
 
     const localItems = collectLocalSearchCandidates(query);
-    renderSearchCandidates(localItems, query);
+    if (localItems.length) renderSearchCandidates(localItems, query);
+    else {
+        const box = document.getElementById('home-search-candidates');
+        if (box) {
+            box.classList.remove('hidden', 'is-recent');
+            box.innerHTML = '<div class="home-search-candidate-empty">正在查找相关片名...</div>';
+        }
+    }
     const remoteItems = await fetchRemoteSearchCandidates(query);
     if (requestId !== searchCandidateRequestId) return;
     renderSearchCandidates(mergeSearchCandidates(localItems, remoteItems), query);
@@ -405,9 +462,10 @@ function bindSearchCandidateInput() {
         input.dataset.candidateBound = '1';
         input.addEventListener('input', scheduleSearchCandidates);
     }
-    if (box && box.dataset.candidateBound !== '1') {
-        box.dataset.candidateBound = '1';
-        box.addEventListener('click', function(event) {
+    [box, document.getElementById('home-search-hot')].forEach(function(container) {
+        if (!container || container.dataset.candidateBound === '1') return;
+        container.dataset.candidateBound = '1';
+        container.addEventListener('click', function(event) {
             const button = event.target.closest('[data-candidate-title]');
             if (!button) return;
             const title = button.getAttribute('data-candidate-title') || '';
@@ -418,7 +476,119 @@ function bindSearchCandidateInput() {
                 search();
             }
         });
+    });
+}
+
+const SEARCH_HOT_GROUPS = [
+    { label: '电影', collection: 'movie_hot_gaia', tag: '电影', oldType: 'movie', oldTag: '热门' },
+    { label: '电视剧', collection: 'tv_hot', tag: '电视剧', oldType: 'tv', oldTag: '热门' },
+    { label: '综艺', collection: 'show_hot', tag: '综艺', oldType: 'tv', oldTag: '综艺' },
+    { label: '动漫', collection: 'tv_animation', tag: '动画', oldType: 'tv', oldTag: '日本动画' }
+];
+const SEARCH_HOT_COUNT = 8;
+let searchHotLoading = false;
+let searchHotLoaded = false;
+
+// 豆瓣近期热门榜
+async function fetchRecentHotSubjects(collection) {
+    const cacheKey = 'searchRecentHot_' + collection;
+    try {
+        const cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null');
+        if (cached && Date.now() - cached.timestamp < 10 * 60 * 1000) return cached.subjects;
+    } catch (error) { /* ignore */ }
+    if (typeof tauriConstants === 'undefined' || !tauriConstants.invoke) return [];
+    try {
+        const response = await tauriConstants.invoke('make_http_request', {
+            options: {
+                url: 'https://m.douban.com/rexxar/api/v2/subject_collection/' + collection + '/items?start=0&count=16',
+                method: 'GET',
+                headers: {
+                    'User-Agent': typeof getRandomUserAgent === 'function' ? getRandomUserAgent() : navigator.userAgent,
+                    'Referer': 'https://movie.douban.com/',
+                    'Accept': 'application/json, text/plain, */*'
+                },
+                timeout_secs: 10
+            }
+        });
+        if (!response || response.status < 200 || response.status >= 300) return [];
+        const data = JSON.parse(response.body);
+        const subjects = (data.subject_collection_items || [])
+            .filter(function(item) { return item && item.title; })
+            .map(function(item) { return { title: item.title }; });
+        if (subjects.length) {
+            sessionStorage.setItem(cacheKey, JSON.stringify({ timestamp: Date.now(), subjects: subjects }));
+        }
+        return subjects;
+    } catch (error) {
+        console.warn('近期热门加载失败:', collection, error);
+        return [];
     }
+}
+
+async function fetchSearchHotTitles(group) {
+    const titles = [];
+    const add = function(data) {
+        ((data && data.subjects) || []).forEach(function(item) {
+            const title = String((item && item.title) || '').trim();
+            if (title && !titles.includes(title)) titles.push(title);
+        });
+    };
+    add({ subjects: await fetchRecentHotSubjects(group.collection) });
+    const year = new Date().getFullYear();
+    for (const y of [year, year - 1]) {
+        if (titles.length >= SEARCH_HOT_COUNT) break;
+        add(await fetchNewDoubanSearch({ tags: group.tag + ',' + y, sort: 'T', range: '0,10', start: '0' }));
+    }
+    if (titles.length < SEARCH_HOT_COUNT) {
+        add(await fetchDoubanData('https://movie.douban.com/j/search_subjects?type=' + group.oldType +
+            '&tag=' + encodeURIComponent(group.oldTag) + '&sort=recommend&page_limit=12&page_start=0'));
+    }
+    return titles;
+}
+
+async function loadSearchHot() {
+    const box = document.getElementById('home-search-hot');
+    if (!box || searchHotLoaded || searchHotLoading) return;
+    if (typeof fetchNewDoubanSearch !== 'function' || typeof fetchDoubanData !== 'function') return;
+    searchHotLoading = true;
+    box.innerHTML = '<div class="home-search-candidate-empty">正在加载热门推荐...</div>';
+    try {
+        const groups = await Promise.all(SEARCH_HOT_GROUPS.map(async function(group) {
+            try {
+                return { label: group.label, titles: await fetchSearchHotTitles(group) };
+            } catch (error) {
+                console.warn('热门推荐加载失败:', group.label, error);
+                return { label: group.label, titles: [] };
+            }
+        }));
+        const seen = new Set();
+        const filled = groups.map(function(group) {
+            const titles = group.titles.filter(function(title) { return !seen.has(title); }).slice(0, SEARCH_HOT_COUNT);
+            titles.forEach(function(title) { seen.add(title); });
+            return { label: group.label, titles: titles };
+        }).filter(function(group) { return group.titles.length; });
+        box.innerHTML = filled.map(function(group) {
+            return '<section class="home-search-hot-group">' +
+                '<h3>热门' + group.label + '</h3>' +
+                '<div class="home-search-hot-list">' +
+                group.titles.map(function(title) {
+                    const safe = escapeHtml(title);
+                    return '<button type="button" class="home-search-hot-item" data-candidate-title="' + safe + '">' + safe + '</button>';
+                }).join('') +
+                '</div></section>';
+        }).join('');
+        searchHotLoaded = filled.length > 0;
+    } finally {
+        searchHotLoading = false;
+    }
+}
+
+function setSearchHotVisible(visible) {
+    const box = document.getElementById('home-search-hot');
+    if (!box) return;
+    const show = visible && localStorage.getItem('doubanEnabled') === 'true';
+    box.classList.toggle('hidden', !show);
+    if (show) loadSearchHot();
 }
 
 document.addEventListener('DOMContentLoaded', bindSearchCandidateInput);
@@ -426,16 +596,17 @@ document.addEventListener('DOMContentLoaded', bindSearchCandidateInput);
 function restoreSavedSearchResults() {
     const raw = sessionStorage.getItem('lastSearchResults');
     const query = sessionStorage.getItem('lastSearchQuery');
-    if (!raw || !query) return false;
+    if (!raw || !query || sessionStorage.getItem('lastPageView') !== 'searchResults') return false;
     try {
         const results = JSON.parse(raw);
         if (!Array.isArray(results)) return false;
         const input = document.getElementById('searchInput');
         const currentQuery = input ? input.value.trim() : '';
-        if (input && (!currentQuery || currentQuery === query)) input.value = query;
+        if (currentQuery && currentQuery !== query) return false;
+        if (input) input.value = query;
+        cancelSearchCandidates();
         const resultsAreaEl = document.getElementById('resultsArea');
         if (resultsAreaEl) resultsAreaEl.classList.remove('hidden');
-        if (typeof setHomeSearchSuggestionsVisible === 'function') setHomeSearchSuggestionsVisible(false);
         renderSearchResults(results);
         return true;
     } catch (error) {

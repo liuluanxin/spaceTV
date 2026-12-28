@@ -35,6 +35,10 @@ function saveToHistory() {
         currentPosition = dp.video.currentTime;
         videoDuration = dp.video.duration;
     }
+    if (!videoDuration) {
+        videoDuration = 0;
+        currentPosition = getResumePosition();
+    }
     const videoInfo = {
         title: currentVideoTitle,
         vodId: vodId,
@@ -46,47 +50,14 @@ function saveToHistory() {
         timestamp: Date.now(),
         playbackPosition: currentPosition,
         duration: videoDuration,
-        episodes: currentEpisodes && currentEpisodes.length > 0 ? [...currentEpisodes] : []
+        episodes: [...currentEpisodes],
+        episodeNames: [...currentEpisodeNames]
     };
     try {
         if (typeof addToViewingHistory === 'function') {
             addToViewingHistory(videoInfo);
-            console.log('成功保存历史记录');
             return;
         }
-        const history = typeof dedupeViewingHistory === 'function'
-            ? dedupeViewingHistory(JSON.parse(localStorage.getItem('viewingHistory') || '[]'))
-            : JSON.parse(localStorage.getItem('viewingHistory') || '[]');
-        videoInfo.historyKey = typeof getHistoryItemKey === 'function'
-            ? getHistoryItemKey(videoInfo)
-            : [sourceCode || sourceName || '', vodId || '', videoInfo.title || ''].join('::');
-        const existingIndex = typeof findHistoryItemIndex === 'function'
-            ? findHistoryItemIndex(history, videoInfo)
-            : history.findIndex(item => (item.historyKey || [item.sourceCode || item.sourceName || '', item.vodId || '', item.title || ''].join('::')) === videoInfo.historyKey);
-        if (existingIndex !== -1) {
-            history[existingIndex].episodeIndex = currentEpisodeIndex;
-            history[existingIndex].timestamp = Date.now();
-            history[existingIndex].sourceName = sourceName;
-            history[existingIndex].sourceCode = sourceCode;
-            if (vodId) history[existingIndex].vodId = vodId;
-            history[existingIndex].historyKey = videoInfo.historyKey;
-            history[existingIndex].directVideoUrl = currentVideoUrl;
-            history[existingIndex].playbackPosition = currentPosition > 10 ? currentPosition : history[existingIndex].playbackPosition;
-            history[existingIndex].duration = videoDuration || history[existingIndex].duration;
-            history[existingIndex].url = videoInfo.url;
-            if (currentEpisodes && currentEpisodes.length > 0) {
-                if (!history[existingIndex].episodes || !Array.isArray(history[existingIndex].episodes) || history[existingIndex].episodes.length !== currentEpisodes.length) {
-                    history[existingIndex].episodes = [...currentEpisodes];
-                }
-            }
-            const updatedItem = history.splice(existingIndex, 1)[0];
-            history.unshift(updatedItem);
-        } else {
-            history.unshift(videoInfo);
-        }
-        if (history.length > 50) history.splice(50);
-        localStorage.setItem('viewingHistory', JSON.stringify(history));
-        console.log('成功保存历史记录');
     } catch (e) {
         console.error('保存观看历史失败:', e);
     }
@@ -127,15 +98,6 @@ function saveCurrentProgress() {
     } catch (e) { console.error('保存播放进度失败', e); }
 }
 
-function clearVideoProgress() {
-    // Assumes getVideoId is global or imported
-    const progressKey = `videoProgress_${getVideoId()}`;
-    try {
-        localStorage.removeItem(progressKey);
-        console.log('已清除播放进度记录');
-    } catch (e) { console.error('清除播放进度记录失败', e); }
-}
-
 function getVideoId() {
     // Assumes currentVideoUrl, currentVideoTitle, currentEpisodeIndex are global
     if (currentVideoUrl) return `${encodeURIComponent(currentVideoUrl)}`;
@@ -143,9 +105,11 @@ function getVideoId() {
 }
 
 function setupLongPressSpeedControl() {
-    // Assumes dp, showShortcutHint are global or imported
     if (!dp || !dp.video) return;
     const playerElement = document.getElementById('player');
+    dp.video.addEventListener('pause', () => playerElement.dispatchEvent(new Event('longpress-reset')));
+    if (playerElement.dataset.longPressBound === '1') return;
+    playerElement.dataset.longPressBound = '1';
     let longPressTimer = null;
     let originalPlaybackRate = 1.0;
     let isLongPress = false;
@@ -169,13 +133,13 @@ function setupLongPressSpeedControl() {
     let longPressStartY = 0;
 
     playerElement.addEventListener('touchstart', function(e) {
-        if (controlsLocked || dp.video.paused) return;
+        if (controlsLocked || !dp || !dp.video || dp.video.paused) return;
         const touch = e.touches && e.touches[0];
         longPressStartX = touch ? touch.clientX : 0;
         longPressStartY = touch ? touch.clientY : 0;
         originalPlaybackRate = dp.video.playbackRate;
         longPressTimer = setTimeout(() => {
-            if (dp.video.paused) { clearTimeout(longPressTimer); longPressTimer = null; return; }
+            if (!dp || !dp.video || dp.video.paused) { clearTimeout(longPressTimer); longPressTimer = null; return; }
             dp.video.playbackRate = 3.0; isLongPress = true; showSpeedHint(3.0);
             e.preventDefault();
         }, 500);
@@ -203,8 +167,8 @@ function setupLongPressSpeedControl() {
         if (isLongPress) e.preventDefault();
     }, { passive: false });
     
-    dp.video.addEventListener('pause', function() {
-        if (isLongPress) { dp.video.playbackRate = originalPlaybackRate; isLongPress = false; hideSpeedHint(); }
+    playerElement.addEventListener('longpress-reset', function() {
+        if (isLongPress) { if (dp && dp.video) dp.video.playbackRate = originalPlaybackRate; isLongPress = false; hideSpeedHint(); }
         if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
     });
 }
@@ -271,7 +235,7 @@ function setupLandscapeSwipeSeek() {
     }
 
     surface.addEventListener('touchstart', function(e) {
-        if (!isLandscapePlayback() || controlsLocked || !dp.video) return;
+        if (!isLandscapePlayback() || controlsLocked || !dp || !dp.video) return;
         if (startedOnControl(e.target)) return;
         const point = touchPoint(e);
         if (!point || !isFinite(dp.video.duration) || dp.video.duration <= 0) return;
@@ -284,7 +248,7 @@ function setupLandscapeSwipeSeek() {
     }, { passive: true });
 
     surface.addEventListener('touchmove', function(e) {
-        if (!tracking || !dp.video) return;
+        if (!tracking || !dp || !dp.video) return;
         const point = touchPoint(e);
         if (!point) return;
         const delta = visualDelta(point);
@@ -321,10 +285,13 @@ function setupLandscapeSwipeSeek() {
     });
 }
 
+let progressSeekController = null;
+
 function setupProgressBarSeek() {
     const bar = document.querySelector('.dplayer-bar-wrap');
     if (!bar || !dp || !dp.video || bar.dataset.progressSeekBound === '1') return;
     bar.dataset.progressSeekBound = '1';
+    if (progressSeekController) progressSeekController();
 
     let dragging = false;
 
@@ -396,6 +363,13 @@ function setupProgressBarSeek() {
     bar.addEventListener('mousedown', startDrag, true);
     document.addEventListener('mousemove', moveDrag, true);
     document.addEventListener('mouseup', endDrag, true);
+    progressSeekController = function () {
+        document.removeEventListener('touchmove', moveDrag, true);
+        document.removeEventListener('touchend', endDrag, true);
+        document.removeEventListener('touchcancel', endDrag, true);
+        document.removeEventListener('mousemove', moveDrag, true);
+        document.removeEventListener('mouseup', endDrag, true);
+    };
 }
 
 let controlsLocked = false; // This might need to be in player_vars.js if other modules need it
@@ -423,4 +397,125 @@ function toggleControlsLock() {
         fullscreenButton.classList.toggle('active', controlsLocked);
         fullscreenButton.setAttribute('aria-label', controlsLocked ? '解锁控制' : '锁定控制');
     }
+    if (!controlsLocked && dp && dp.controller) {
+        if (document.body.classList.contains('player-phone-playback') || container.querySelector('.dplayer-mobile')) {
+            clearTimeout(dp.controller.autoHideTimer);
+            dp.controller.show();
+        } else {
+            dp.controller.setAutoHide();
+        }
+    }
+    if (typeof revealLockControls === 'function') revealLockControls();
 }
+
+const LOCK_CONTROLS_HIDE_MS = 3000;
+let lockControlsHideTimer = null;
+let lockControlsObserver = null;
+let lockedTapBound = false;
+
+function isPlaybackFullscreen() {
+    return document.body.classList.contains('dplayer-custom-fullscreen-mode');
+}
+
+function controllerIsVisible() {
+    const playerRoot = document.querySelector('#player.dplayer') || document.querySelector('#player .dplayer');
+    return !!(playerRoot && !playerRoot.classList.contains('dplayer-hide-controller'));
+}
+
+function setLockControlsVisible(visible) {
+    document.body.classList.toggle('lock-controls-visible', !!visible && isPlaybackFullscreen());
+}
+
+function scheduleLockControlsHide() {
+    if (lockControlsHideTimer) clearTimeout(lockControlsHideTimer);
+    lockControlsHideTimer = null;
+    if (!isPlaybackFullscreen()) return;
+    if (!controlsLocked && dp && dp.video && dp.video.paused) return;
+    lockControlsHideTimer = setTimeout(function () {
+        lockControlsHideTimer = null;
+        if (controlsLocked) {
+            setLockControlsVisible(false);
+        } else {
+            syncLockControlsWithController();
+        }
+    }, LOCK_CONTROLS_HIDE_MS);
+}
+
+function syncLockControlsWithController() {
+    if (!isPlaybackFullscreen()) {
+        setLockControlsVisible(false);
+        return;
+    }
+    if (controlsLocked) return;
+    setLockControlsVisible(controllerIsVisible());
+}
+
+function revealLockControls() {
+    if (!isPlaybackFullscreen()) return;
+    setLockControlsVisible(true);
+    scheduleLockControlsHide();
+}
+
+function bindLockedSurfaceTap() {
+    const container = document.getElementById('playerContainer');
+    if (!container || lockedTapBound) return;
+    lockedTapBound = true;
+    container.addEventListener('click', function (event) {
+        if (!controlsLocked || !isPlaybackFullscreen()) return;
+        if (event.target && event.target.closest && event.target.closest('#fullscreenLockBtn')) return;
+        if (document.body.classList.contains('lock-controls-visible')) {
+            setLockControlsVisible(false);
+            if (lockControlsHideTimer) {
+                clearTimeout(lockControlsHideTimer);
+                lockControlsHideTimer = null;
+            }
+        } else {
+            revealLockControls();
+        }
+    });
+}
+
+function observeControllerVisibility() {
+    if (lockControlsObserver) {
+        lockControlsObserver.disconnect();
+        lockControlsObserver = null;
+    }
+    const playerRoot = document.querySelector('#player.dplayer') || document.querySelector('#player .dplayer');
+    if (!playerRoot || typeof MutationObserver !== 'function') return;
+    lockControlsObserver = new MutationObserver(function () {
+        syncLockControlsWithController();
+    });
+    lockControlsObserver.observe(playerRoot, { attributes: true, attributeFilter: ['class'] });
+    syncLockControlsWithController();
+}
+
+function setupFullscreenLockSync() {
+    bindLockedSurfaceTap();
+    observeControllerVisibility();
+    if (dp && dp.video && dp.video.dataset.lockSyncBound !== '1') {
+        dp.video.dataset.lockSyncBound = '1';
+        dp.video.addEventListener('play', function () {
+            if (!controlsLocked) syncLockControlsWithController();
+            scheduleLockControlsHide();
+        });
+        dp.video.addEventListener('pause', function () {
+            if (!controlsLocked && isPlaybackFullscreen()) {
+                setLockControlsVisible(true);
+                if (lockControlsHideTimer) {
+                    clearTimeout(lockControlsHideTimer);
+                    lockControlsHideTimer = null;
+                }
+            }
+        });
+    }
+    if (typeof dp !== 'undefined' && dp && typeof dp.on === 'function' && !dp.__lockFullscreenBound) {
+        dp.__lockFullscreenBound = true;
+        dp.on('fullscreen', revealLockControls);
+        dp.on('webfullscreen', revealLockControls);
+        dp.on('fullscreen_cancel', function () { setLockControlsVisible(false); });
+        dp.on('webfullscreen_cancel', function () { setLockControlsVisible(false); });
+    }
+}
+
+window.revealLockControls = revealLockControls;
+window.setupFullscreenLockSync = setupFullscreenLockSync;

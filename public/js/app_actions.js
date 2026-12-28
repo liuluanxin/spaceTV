@@ -8,31 +8,20 @@
     }
 
     function openDiscoverRank(rank) {
-        if (rank === 'hot') {
-            callGlobal('openHomeShortcut', ['ranking']);
-            return;
-        }
-        if (rank === 'new') {
-            callGlobal('navigateToCategoryView', ['新片榜', 'movie', {
-                title: '新片榜',
-                typeForCatView: 'movie',
-                apiTag: '最新',
-                apiSort: 'time',
-                useNewApi: true,
-                apiParams: { tags: '电影', sort: 'R' }
-            }]);
-            return;
-        }
-        if (rank === 'rating') {
-            callGlobal('navigateToCategoryView', ['口碑榜', 'movie', {
-                title: '口碑榜',
-                typeForCatView: 'movie',
-                apiTag: '豆瓣高分',
-                apiSort: 'rank',
-                useNewApi: true,
-                apiParams: { tags: '电影', sort: 'S' }
-            }]);
-        }
+        const ranks = {
+            hot: { title: '热播榜', apiSort: 'recommend' },
+            new: { title: '新片榜', apiSort: 'time' },
+            rating: { title: '口碑榜', apiSort: 'rank' }
+        };
+        const config = ranks[rank];
+        if (!config) return;
+        callGlobal('openHomeSectionInLibrary', [{
+            title: config.title,
+            type: 'movie',
+            apiTag: '热门',
+            apiSort: config.apiSort,
+            libraryType: '全部'
+        }]);
     }
 
     function runAction(actionEl, event) {
@@ -104,7 +93,6 @@
             action === 'play-episode' ||
             action === 'show-details' ||
             action === 'douban-watch' ||
-            action === 'douban-search' ||
             action === 'play-history' ||
             action === 'delete-history' ||
             action === 'delete-favorite' ||
@@ -123,12 +111,5 @@
         const actionEl = event.target.closest('[data-action]');
         if (!actionEl) return;
         runAction(actionEl, event);
-    });
-
-    document.addEventListener('submit', function (event) {
-        const form = event.target.closest('form[data-action="passwordSubmit"]');
-        if (!form) return;
-        event.preventDefault();
-        callGlobal('handlePasswordSubmit');
     });
 })();

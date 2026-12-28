@@ -10,15 +10,10 @@
     <link rel="apple-touch-icon" href="./image/app-icon.png">
     <link rel="manifest" href="manifest.json">
 
-    <script src="libs/tailwindcss.min.js"></script>
-    <script src="js/theme.js?v=minefix1"></script>
-    <script src="js/wakelock.js"></script>
-    <script src="js/version-check.js"></script>
-    <link rel="stylesheet" href="css/styles.css?v=lock1">
-    <link rel="stylesheet" href="css/player.css?v=intro1">
-    <link rel="stylesheet" href="css/theme.css?v=minefix1">
-    <link rel="stylesheet" href="css/cinema.css?v=cleanup1">
-    <link rel="stylesheet" href="css/space-ui.css?v=csp1">
+    <script src="js/theme.js?v=opt1"></script>
+    <script src="js/wakelock.js?v=opt1"></script>
+    <link rel="stylesheet" href="css/app.css?v=opt1">
+    <link rel="stylesheet" href="css/tailwind.css?v=opt1">
 </head>
 <body class="player-page">
     <header class="bg-[#111] p-4 flex items-center border-b border-[#333] gap-2 player-header">
@@ -32,31 +27,10 @@
         </div>
         <h2 id="videoTitle" class="text-xl font-semibold flex-1 text-center overflow-x-auto whitespace-nowrap truncate custom-title-scroll"></h2>
         <a href="#" id="goBack" data-action="goBack" class="px-4 py-2 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex items-center min-w-0 home-btn">
-            <svg class="w-5 h-5 mr-1" viewBox="0 0 24 24" fill="#ffffff" xmlns="http://www.w3.org/2000/svg">
-                <path d="M5.25 11h15a1.5 1.5 0 1 1 0 3H5.25a1.5 1.5 0 0 1 0-3z"/>
-                <path d="M5.55 12 11.3 17.3a1.5 1.5 0 1 1-2.12 2.12L3 12l6.18-6.18a1.5 1.5 0 1 1 2.12 2.12L5.55 12z"/>
-            </svg>
+            <svg class="w-5 h-5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
             <span class="home-btn-text">上一页</span>
         </a>
     </header>
-
-    <!-- 密码验证弹窗 -->
-    <div id="passwordModal" class="fixed inset-0 bg-black/95 hidden items-center justify-center z-[65] transition-opacity duration-300">
-        <div class="bg-[#111] p-8 rounded-lg w-11/12 max-w-md border border-[#333] max-h-[90vh] flex flex-col">
-            <div class="flex justify-between items-center mb-6 flex-none">
-                <h2 class="text-2xl font-bold gradient-text">访问验证</h2>
-            </div>
-            <div class="mb-6">
-                <p class="text-gray-300 mb-4">请输入密码继续访问</p>
-                <form id="passwordForm" data-action="passwordSubmit">
-                    <input type="text" name="username" id="username" autocomplete="username" style="display:none" tabindex="-1" aria-hidden="true">
-                    <input type="password" id="passwordInput" class="w-full bg-[#111] border border-[#333] text-white px-4 py-3 rounded-lg focus:outline-none focus:border-white transition-colors" placeholder="密码..." autocomplete="new-password">
-                    <button id="passwordSubmitBtn" type="submit" class="mt-4 w-full bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded">提交</button>
-                </form>
-                <p id="passwordError" class="text-red-500 mt-2 hidden">密码错误，请重试</p>
-            </div>
-        </div>
-    </div>
 
     <main class="container mx-auto px-4 py-4 pb-6">
         <!-- 视频播放区 -->
@@ -83,6 +57,7 @@
                     <div class="error-icon">⚠️</div>
                     <div id="error-message">视频加载失败</div>
                     <div style="margin-top: 10px; font-size: 14px; color: #aaa;">请尝试其他视频源或稍后重试</div>
+                    <div class="player-error-actions"><button type="button" id="retryPlaybackBtn" class="player-retry-btn">重新加载</button><button type="button" class="player-retry-btn" data-action="openPlayerSources">更换片源</button></div>
                 </div>
             </div>
         </div>
@@ -127,6 +102,12 @@
                 
                 <!-- 把各种功能按钮放在右侧 - 在小屏幕上各自占一行 -->
                 <div class="flex flex-wrap justify-end gap-2">
+                    <button type="button" id="playerSourceBtn" data-action="togglePlayerSources" class="px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex-shrink-0">
+                        换源
+                    </button>
+                    <button type="button" id="modalFavoriteBtn" data-action="toggleCurrentFavorite" class="player-favorite-btn px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex-shrink-0">
+                        收藏
+                    </button>
                     <button type="button" id="markIntroBtn" data-action="markIntroEnd" title="如果自动跳过的位置不准，可把当前时间记为片头结束，快捷键 Shift+I" class="px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex-shrink-0" style="display:none;">
                         校正片头
                     </button>
@@ -158,6 +139,10 @@
                         </svg>
                     </button>
                 </div>
+            </div>
+            <div id="playerSources" class="player-sources" hidden>
+                <div class="player-sources-title">切换片源</div>
+                <div id="playerSourceList" class="detail-sources"></div>
             </div>
             <div id="introSkipControls" class="mt-2" style="display:none;">
                 <p id="introSkipHint" class="text-gray-400 text-sm">第一集不跳过，之后会自动跳过片头和片尾</p>
@@ -197,47 +182,33 @@
                     <div class="mt-2 flex justify-center md:justify-end space-x-4">
                         <a href="about.html" class="text-gray-400 hover:text-white text-sm transition-colors">关于我们</a>
                         <a href="privacy.html" class="text-gray-400 hover:text-white text-sm transition-colors">隐私政策</a>
-                        <a href="https://www.unicef.org/zh" target="_blank" rel="noopener" class="text-blue-400 hover:text-blue-300 text-sm transition-colors">捐赠</a>
                     </div>
                 </div>
             </div>
         </div>
     </footer>
 
-    <!-- 引入纯 JS sha256（HTTP 下依然可用） -->
-    <script src="libs/sha256.min.js"></script>
-    <script>
-        // 保存原始 js‑sha256 实现，避免被 password.js 覆盖
-        window._jsSha256 = window.sha256;
-    </script>
-    
     <script src="libs/hls.min.js" crossorigin="anonymous"></script>
     <script src="libs/DPlayer.min.js" crossorigin="anonymous"></script>
 
-    <script src="js/version_data.js"></script>
-    <script src="js/config.js?v=csp1"></script>
-    <script src="js/app_utils.js?v=history1"></script>
-    <script src="js/password.js"></script>
-    <script src="js/ui.js?v=csp1"></script>
+    <script src="js/version_data.js?v=opt1"></script>
+    <script src="js/config.js?v=opt1"></script>
+    <script src="js/app_utils.js?v=opt1"></script>
+    <script src="js/ui.js?v=opt1"></script>
+    <script src="js/apiUtils.js?v=opt1"></script>
+    <script src="js/apiRequestCore.js?v=opt1"></script>
 
     <!-- Refactored Player Scripts -->
-    <script src="js/player_vars.js"></script>
-    <script src="js/player_ui_helpers.js?v=csp1"></script>
-    <script src="js/player_utils.js?v=lock1"></script>
-    <script src="js/player_navigation.js?v=cleanup1"></script>
-    <script src="js/player_intro_skip.js?v=intro4"></script>
-    <script src="js/player_dplayer_handler.js?v=intro1"></script>
-    <script src="js/player_core_logic.js?v=intro1"></script>
-    <script src="js/app_actions.js?v=csp1"></script>
+    <script src="js/player_vars.js?v=opt1"></script>
+    <script src="js/player_ui_helpers.js?v=opt1"></script>
+    <script src="js/player_utils.js?v=opt1"></script>
+    <script src="js/player_intro_skip.js?v=opt1"></script>
+    <script src="js/player_dplayer_handler.js?v=opt1"></script>
+    <script src="js/player_sources.js?v=opt1"></script>
+    <script src="js/player_core_logic.js?v=opt1"></script>
+    <script src="js/app_actions.js?v=opt1"></script>
 
     <script>
-        // 创建全局环境变量对象
-        window.__ENV__ = window.__ENV__ || {};
-        
-        // 注入服务器端环境变量 (将由服务器端替换)
-        // PASSWORD 变量将在这里被服务器端注入
-        window.__ENV__.PASSWORD = "{{PASSWORD}}";
-        
         function goHomeAndClosePlayer(event) {
             if (event) event.preventDefault();
             window.location.href = 'index.html';
@@ -279,6 +250,7 @@
             if (typeof window.exitPlaybackFullscreen === 'function' && window.exitPlaybackFullscreen()) {
                 return true;
             }
+            if (typeof closePlayerSources === 'function' && closePlayerSources()) return true;
             goBack();
             return true;
         };

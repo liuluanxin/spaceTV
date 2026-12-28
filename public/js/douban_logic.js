@@ -1,73 +1,199 @@
-console.log('douban_logic.js loaded');
-
 // Fisher-Yates (aka Knuth) Shuffle
-function shuffleArray(array) {
+function shuffleArray(array, random = Math.random) {
     for (let i = array.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
+        const j = Math.floor(random() * (i + 1));
         [array[i], array[j]] = [array[j], array[i]];
     }
+    return array;
 }
 
-// Helper function for caching Douban API data
-async function fetchAndCacheDoubanData(cacheKey, fetchFn, ...fetchArgs) {
-    try {
-        const cachedData = sessionStorage.getItem(cacheKey);
-        if (cachedData) {
-            console.log("豆瓣首页：从缓存加载", cacheKey);
-            // Ensure the loading overlay/message for the specific section is cleared if data is from cache
-            // This might need to be handled where renderCategoryGridCards is called or before it.
-            return JSON.parse(cachedData);
-        }
-    } catch (e) {
-        console.error("豆瓣首页：读取缓存失败", cacheKey, e);
-        sessionStorage.removeItem(cacheKey); // Remove corrupted cache entry
+// 首页推荐按本地日期轮换，同一天内保持不变
+function getHomeDayIndex(date = new Date()) {
+    return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
+}
+
+function createDailyRandom(salt, dayIndex = getHomeDayIndex()) {
+    let seed = 2166136261 ^ dayIndex;
+    const text = String(salt || '');
+    for (let i = 0; i < text.length; i++) {
+        seed = Math.imul(seed ^ text.charCodeAt(i), 16777619);
     }
+    return function () {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
 
-    // Show loading specific to this fetch, if not already handled by caller
-    // console.log("豆瓣首页：从API获取", cacheKey);
-    const data = await fetchFn(...fetchArgs); // Call the original fetch function
+function pickDailySubjects(subjects, count, salt, dayIndex = getHomeDayIndex()) {
+    const pool = Array.isArray(subjects) ? subjects.filter(item => item && item.title) : [];
+    if (!pool.length || count <= 0) return [];
+    const random = createDailyRandom(salt, dayIndex);
+    if (pool.length <= count) return shuffleArray(pool.slice(), random);
 
-    if (data && data.subjects) { // Only cache successful responses with data
-        try {
-            sessionStorage.setItem(cacheKey, JSON.stringify(data));
-            console.log("豆瓣首页：已缓存", cacheKey);
-        } catch (e) {
-            console.error("豆瓣首页：写入缓存失败", cacheKey, e);
-            // Consider clearing some old cache items if storage is full (e.g., LRU strategy)
-            // For now, just log the error. A more robust solution might involve checking e.name === 'QuotaExceededError'
-        }
+    const groups = Math.ceil(pool.length / count);
+    const start = (dayIndex % groups) * count;
+    const picked = [];
+    for (let i = 0; i < count; i++) {
+        picked.push(pool[(start + i) % pool.length]);
+    }
+    return shuffleArray(picked, random);
+}
+
+function mixDailySubjects(primary, secondary, count, salt, dayIndex = getHomeDayIndex()) {
+    const first = Array.isArray(primary) ? primary : [];
+    const second = Array.isArray(secondary) ? secondary : [];
+    const firstCount = Math.min(first.length, Math.max(Math.ceil(count / 2), count - second.length));
+    const secondCount = Math.min(second.length, count - firstCount);
+    const a = pickDailySubjects(first, firstCount, salt + ':a', dayIndex);
+    const b = pickDailySubjects(second, secondCount, salt + ':b', dayIndex);
+    const mixed = [];
+    const seen = new Set();
+    const order = dayIndex % 2 === 0 ? [a, b] : [b, a];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+        order.forEach(list => {
+            const item = list[i];
+            if (!item) return;
+            const key = item.id || item.title;
+            if (seen.has(key)) return;
+            seen.add(key);
+            mixed.push(item);
+        });
+    }
+    return mixed;
+}
+
+const OLD_API_MOVIE_GENRES = ['动作', '喜剧', '爱情', '科幻', '悬疑', '恐怖'];
+const OLD_API_TV_TAGS = ['热门', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画', '综艺', '纪录片'];
+
+// 旧接口不支持的组合改用新接口
+async function fetchHomeSectionPool(type, tag, sort, poolSize) {
+    const newSort = { recommend: 'T', time: 'R', rank: 'S' }[sort] || 'T';
+    const fromNew = (tags, genres) => fetchNewDoubanSearch({ tags, genres, sort: newSort, range: '0,10', start: '0' });
+    if (type === 'movie' && sort === 'recommend' && OLD_API_MOVIE_GENRES.includes(tag)) return fromNew('电影', tag);
+    if (type === 'tv' && !OLD_API_TV_TAGS.includes(tag)) {
+        if (['最新', '豆瓣高分', '电视剧'].includes(tag)) tag = '热门';
+        else if (tag === '动画') tag = '日本动画';
+        else return fromNew('电视剧', tag);
+    }
+    const data = await fetchDoubanData(`https://movie.douban.com/j/search_subjects?type=${type}&tag=${encodeURIComponent(tag)}&sort=${sort}&page_limit=${poolSize}&page_start=0`);
+    if (data && !data.error && !(data.subjects && data.subjects.length) && typeof DOUBAN_CHART_GENRE_IDS !== 'undefined' && DOUBAN_CHART_GENRE_IDS[tag]) {
+        return fromNew(type === 'tv' ? '电视剧' : '电影', tag);
     }
     return data;
 }
 
-// Global state variables related to Douban functionality
-window.defaultMovieTags = ['热门', '最新', '经典', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本', '动作', '喜剧', '爱情', '科幻', '悬疑', '恐怖', '治愈'];
-window.defaultTvTags = ['热门', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画', '综艺', '纪录片'];
+const HOME_SECTIONS_KEY = 'homeSections';
 
-window.movieTags = [];
-window.tvTags = [];
+function homeGenreSection(id, title, type, genre, sort = 'T') {
+    const tags = type === 'tv' ? '电视剧' : '电影';
+    return { id, title, type, typeForCatView: tags, apiTag: genre, apiSort: sort, useNewApi: true, apiParams: { tags, genres: genre, sort, range: '0,10', start: '0' } };
+}
 
-const movieChartNames = {
-    'Top250电影': { tag: '豆瓣高分', sort: 'rank' },
-    '正在热映': { tag: '热门', sort: 'recommend' },
-    '即将上映': { tag: '最新', sort: 'time' },
-    '新片榜': { tag: '最新', sort: 'recommend' },
-    '口碑榜': { tag: '豆瓣高分', sort: 'recommend' },
-    '近期高分电影': { tag: '豆瓣高分', sort: 'time' },
-    '经典动作大片': { tag: '动作', sort: 'rank' },
-    '热门科幻电影': { tag: '科幻', sort: 'recommend' },
-    '冷门佳片精选': { tag: '冷门佳片', sort: 'rank' },
-    '最新华语电影': { tag: '华语', sort: 'time' }
-};
+function homeTagSection(id, title, type, tag, sort = 'recommend') {
+    return { id, title, type, apiTag: tag, apiSort: sort, useNewApi: false };
+}
 
-const tvChartNames = {
-    '热门剧集综合榜': { tag: '热门', sort: 'rank' },
-    '高分热门美剧': { tag: '美剧', sort: 'rank' },
-    '近期日剧新作': { tag: '日剧', sort: 'time' },
-    '经典纪录片': { tag: '纪录片', sort: 'rank' },
-    '国产剧集精选': { tag: '国产剧', sort: 'recommend' },
-    '高分日本动画': { tag: '日本动画', sort: 'rank'}
-};
+function homeCollectionSection(id, title, collection, type, tags, apiTag) {
+    return { id, title, collection, type, typeForCatView: type, apiTag, apiSort: 'recommend', useNewApi: false, apiParams: { tags, sort: 'T', range: '0,10', start: '0' } };
+}
+
+const HOME_SECTION_GROUPS = [
+    { label: '综合', items: [
+        homeTagSection('hot', '热门推荐', 'movie', '热门'),
+        homeTagSection('latest', '最新上线', 'movie', '最新', 'time'),
+        homeCollectionSection('tv-hot', '热播剧集', 'tv_hot', 'tv', '电视剧', '热门'),
+        homeCollectionSection('show-hot', '热门综艺', 'show_hot', 'tv', '综艺', '综艺'),
+        homeCollectionSection('anime-hot', '热门动画', 'tv_animation', 'tv', '动画', '日本动画'),
+        { ...homeTagSection('short', '最新短剧', 'tv', '短剧'), shortDrama: true, libraryType: '短剧' }
+    ] },
+    { label: '电影', items: [
+        homeTagSection('movie-top', '高分电影', 'movie', '豆瓣高分', 'rank'),
+        homeTagSection('movie-classic', '经典电影', 'movie', '经典'),
+        homeTagSection('movie-cn', '华语电影', 'movie', '华语'),
+        homeTagSection('movie-west', '欧美电影', 'movie', '欧美'),
+        homeGenreSection('movie-action', '动作电影', 'movie', '动作'),
+        homeGenreSection('movie-comedy', '喜剧电影', 'movie', '喜剧'),
+        homeGenreSection('movie-scifi', '科幻电影', 'movie', '科幻'),
+        homeGenreSection('movie-mystery', '悬疑电影', 'movie', '悬疑'),
+        homeGenreSection('movie-romance', '爱情电影', 'movie', '爱情'),
+        homeGenreSection('movie-horror', '恐怖电影', 'movie', '恐怖'),
+        homeTagSection('movie-anime', '动画电影', 'movie', '动画'),
+        homeTagSection('movie-doc', '纪录片', 'movie', '纪录片', 'rank')
+    ] },
+    { label: '剧集', items: [
+        homeTagSection('tv-top', '高分剧集', 'tv', '热门', 'rank'),
+        homeTagSection('tv-cn', '国产剧', 'tv', '国产剧'),
+        homeTagSection('tv-kr', '韩剧', 'tv', '韩剧'),
+        homeTagSection('tv-us', '美剧', 'tv', '美剧'),
+        homeTagSection('tv-jp', '日剧', 'tv', '日剧'),
+        homeTagSection('tv-uk', '英剧', 'tv', '英剧'),
+        homeTagSection('tv-hk', '港剧', 'tv', '港剧'),
+        homeGenreSection('tv-mystery', '悬疑剧集', 'tv', '悬疑'),
+        homeGenreSection('tv-romance', '爱情剧集', 'tv', '爱情'),
+        homeGenreSection('tv-costume', '古装剧集', 'tv', '古装')
+    ] }
+];
+const HOME_SECTION_CATALOG = HOME_SECTION_GROUPS.flatMap(group => group.items);
+const DEFAULT_HOME_SECTIONS = ['hot', 'latest', 'tv-hot', 'show-hot', 'anime-hot'];
+
+function getSelectedHomeSections() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(HOME_SECTIONS_KEY) || 'null');
+        if (Array.isArray(saved)) {
+            const valid = HOME_SECTION_CATALOG.filter(section => saved.includes(section.id)).map(section => section.id);
+            if (valid.length) return valid;
+        }
+    } catch (error) { /* use defaults */ }
+    return DEFAULT_HOME_SECTIONS.slice();
+}
+
+function saveSelectedHomeSections(ids) {
+    localStorage.setItem(HOME_SECTIONS_KEY, JSON.stringify(ids));
+    sessionStorage.removeItem('homePageState');
+    window.homeFeedApiMode = null;
+}
+
+function renderHomeSectionSettings() {
+    const box = document.getElementById('homeSectionSettings');
+    if (!box) return;
+    const selected = getSelectedHomeSections();
+    box.innerHTML = HOME_SECTION_GROUPS.map(group => `
+        <div class="home-section-group">
+            <div class="home-section-group-title">${group.label}</div>
+            ${group.items.map(section => `
+                <label class="home-section-option">
+                    <span>${section.title}</span>
+                    <div class="relative inline-block w-12 align-middle select-none">
+                        <input type="checkbox" class="home-section-toggle opacity-0 absolute w-full h-full cursor-pointer z-10" data-home-section="${section.id}" ${selected.includes(section.id) ? 'checked' : ''}>
+                        <div class="toggle-bg bg-[#333] w-12 h-6 rounded-full"></div>
+                        <div class="toggle-dot absolute w-5 h-5 bg-white rounded-full top-0.5 left-0.5"></div>
+                    </div>
+                </label>`).join('')}
+        </div>`).join('');
+    if (box.dataset.bound === '1') return;
+    box.dataset.bound = '1';
+    box.addEventListener('change', function (event) {
+        const input = event.target.closest('[data-home-section]');
+        if (!input) return;
+        const ids = Array.from(box.querySelectorAll('[data-home-section]:checked'), el => el.dataset.homeSection);
+        if (!ids.length) {
+            input.checked = true;
+            if (typeof showToast === 'function') showToast('至少保留一个推荐栏目', 'warning');
+            return;
+        }
+        saveSelectedHomeSections(ids);
+    });
+    const reset = document.getElementById('resetHomeSections');
+    if (reset) reset.addEventListener('click', function () {
+        saveSelectedHomeSections(DEFAULT_HOME_SECTIONS);
+        renderHomeSectionSettings();
+        if (typeof showToast === 'function') showToast('已恢复默认推荐栏目', 'success');
+    });
+}
+
+document.addEventListener('DOMContentLoaded', renderHomeSectionSettings);
 
 window.doubanMovieTvCurrentSwitch = 'movie'; // This might be primarily for search page filters now
 window.doubanCurrentTag = '热门'; // Represents the currently active tag for category view
@@ -88,37 +214,10 @@ window.homeChannelOpen = false;
 // For Home Page Waterfall
 window.homePageActiveTags = []; 
 window.homePageCurrentTagIndex = 0;
-window.homePageItemsPerTag = 20; 
+window.homePageItemsPerTag = 6; 
 window.homePageTagsPerBatch = 2; 
 window.isLoadingHomePageItems = false;
 window.noMoreHomePageTags = false;
-
-// --- Old Douban Search Filter Logic (for dropdowns) is now removed ---
-// The new button-based filters on the search page are handled by douban_filters.js
-
-
-function loadUserTags() {
-    try {
-        const savedMovieTags = localStorage.getItem('userMovieTags');
-        window.movieTags = savedMovieTags ? JSON.parse(savedMovieTags) : [...window.defaultMovieTags];
-        const savedTvTags = localStorage.getItem('userTvTags');
-        window.tvTags = savedTvTags ? JSON.parse(savedTvTags) : [...window.defaultTvTags];
-    } catch (e) {
-        console.error('加载标签失败：', e);
-        window.movieTags = [...window.defaultMovieTags]; 
-        window.tvTags = [...window.defaultTvTags];
-    }
-}
-
-function saveUserTags() {
-    try {
-        localStorage.setItem('userMovieTags', JSON.stringify(window.movieTags));
-        localStorage.setItem('userTvTags', JSON.stringify(window.tvTags));
-    } catch (e) { 
-        console.error('保存标签失败：', e); 
-        if (typeof showToast === 'function') showToast('保存标签失败', 'error'); 
-    }
-}
 
 async function loadNextBatchOfHomePageTags() {
     const homePage = document.getElementById('page-home');
@@ -147,6 +246,7 @@ async function loadNextBatchOfHomePageTags() {
         bottomSpinner.style.display = 'block';
     }
 
+    const feedToken = window.homeFeedToken;
     for (let i = 0; i < window.homePageTagsPerBatch; i++) {
         if (window.homePageCurrentTagIndex >= window.homePageActiveTags.length) {
             window.noMoreHomePageTags = true;
@@ -164,29 +264,19 @@ async function loadNextBatchOfHomePageTags() {
         titleElement.textContent = tagConfig.title;
         titleContainer.appendChild(titleElement);
         
-        // "更多" button logic - only show if not a chart or if chart has a category view equivalent
-        if (!tagConfig.isChart || (tagConfig.isChart && tagConfig.typeForCatView)) {
-            const moreButton = document.createElement('button');
-            moreButton.className = 'cinema-more';
-            moreButton.setAttribute('aria-label', '查看更多');
-            moreButton.innerHTML = '›';
-            moreButton.onclick = () => {
-                // For charts, typeForCatView should be the genre name like "剧情"
-                // For other tags, tagConfig.type is usually '电影' or '电视剧' or a specific content type like '动画'
-                const categoryTypeForView = tagConfig.isChart ? tagConfig.typeForCatView : (tagConfig.typeForCatView || tagConfig.type);
-                navigateToCategoryView(tagConfig.title, categoryTypeForView, tagConfig);
-            };
-            titleContainer.appendChild(moreButton);
-        }
+        const moreButton = document.createElement('button');
+        moreButton.type = 'button';
+        moreButton.className = 'cinema-more home-more-btn';
+        moreButton.setAttribute('aria-label', `查看更多${tagConfig.title}`);
+        moreButton.dataset.homeMore = tagConfig.title;
+        moreButton.textContent = '更多>';
+        titleContainer.appendChild(moreButton);
 
         section.appendChild(titleContainer);
 
-        const carouselContainer = document.createElement('div');
-        carouselContainer.className = 'carousel-container overflow-x-auto pb-2';
         const carouselTrack = document.createElement('div');
-        carouselTrack.className = 'carousel-track flex space-x-3';
-        carouselContainer.appendChild(carouselTrack);
-        section.appendChild(carouselContainer);
+        carouselTrack.className = 'home-recommend-grid';
+        section.appendChild(carouselTrack);
         
         if (bottomSpinner && recommendationsContainer.contains(bottomSpinner)) {
             recommendationsContainer.insertBefore(section, bottomSpinner);
@@ -196,78 +286,72 @@ async function loadNextBatchOfHomePageTags() {
         carouselTrack.innerHTML = `<div class="text-gray-400 p-4">正在加载 ${tagConfig.title}...</div>`;
 
         let data;
-        // let fetchPromise; // fetchPromise will be assigned directly by fetchAndCacheDoubanData
-        const useOnlyOldApi = typeof isDoubanOldApiOnly === 'function' ? isDoubanOldApiOnly() : localStorage.getItem('doubanApiMode') !== 'true';
-        let cacheKeyPrefix = `doubanCache_home_${tagConfig.title.replace(/[^a-zA-Z0-9]/g, '')}_`;
+        const dayIndex = getHomeDayIndex();
+        const itemsPerTag = window.homePageItemsPerTag;
 
-        if (tagConfig.isChart) {
-            console.log(`[Home Page Waterfall] Preparing chart for "${tagConfig.title}" (Genre: ${tagConfig.chartGenreName})`);
-            const chartCacheKey = `${cacheKeyPrefix}chart_${tagConfig.chartGenreName}_${window.homePageItemsPerTag}`;
-            data = await fetchAndCacheDoubanData(chartCacheKey, fetchDoubanChartTopList, tagConfig.chartGenreName, { limit: window.homePageItemsPerTag });
-        } else if (!useOnlyOldApi && tagConfig.useNewApi && tagConfig.apiParams) {
-            const paramsForFetch = { ...tagConfig.apiParams, start: '0' };
-            // Sanitize cache key from paramsForFetch object
-            const paramsString = JSON.stringify(paramsForFetch, Object.keys(paramsForFetch).sort());
-            const newApiCacheKey = `${cacheKeyPrefix}new_${paramsString.replace(/[^a-zA-Z0-9]/g, '')}`;
-            console.log(`[Home Page Waterfall] Preparing New API fetch for "${tagConfig.title}"`);
-            data = await fetchAndCacheDoubanData(newApiCacheKey, fetchNewDoubanSearch, paramsForFetch);
+        try {
+        if (tagConfig.shortDrama) {
+            const pool = await fetchShortDramas(0);
+            data = { subjects: pickDailySubjects(pool.subjects, itemsPerTag, tagConfig.title, dayIndex), error: pool.error };
+        } else if (tagConfig.collection) {
+            let pool = await fetchDoubanCollection(tagConfig.collection, 0, 30);
+            if (!(pool && pool.subjects && pool.subjects.length) && tagConfig.apiParams) {
+                pool = await fetchNewDoubanSearch({ ...tagConfig.apiParams, start: '0' });
+            }
+            data = { subjects: pickDailySubjects(pool && pool.subjects, itemsPerTag, tagConfig.title, dayIndex), error: pool && pool.error };
         } else {
-            const doubanApiBase = 'https://movie.douban.com';
             let oldApiType = tagConfig.type;
             let oldApiTag = tagConfig.apiTag;
             let oldApiSort = tagConfig.apiSort;
 
-            if (useOnlyOldApi && tagConfig.useNewApi && tagConfig.apiParams) {
-                let determinedType = 'movie';
-                const typeHint = tagConfig.typeForCatView || (tagConfig.apiParams ? tagConfig.apiParams.tags : '');
-                if (typeHint === '电影') determinedType = 'movie';
-                else if (typeHint === '电视剧') determinedType = 'tv';
-                else if (typeHint === '动画') determinedType = 'movie';
-                else if (typeHint === '综艺') determinedType = 'tv';
-                else if (typeHint === '纪录片') determinedType = 'movie';
-                else if (typeHint === '短片') determinedType = 'movie';
-                oldApiType = determinedType;
-                if (tagConfig.apiParams.genres) oldApiTag = tagConfig.apiParams.genres;
-                else if (tagConfig.apiParams.countries) oldApiTag = tagConfig.apiParams.countries;
-                else if (tagConfig.apiParams.tags) oldApiTag = tagConfig.apiParams.tags;
-                else oldApiTag = tagConfig.title;
+            if (tagConfig.useNewApi && tagConfig.apiParams) {
+                const typeHint = tagConfig.typeForCatView || tagConfig.apiParams.tags;
+                oldApiType = ['电视剧', '综艺'].includes(typeHint) ? 'tv' : 'movie';
+                oldApiTag = tagConfig.apiParams.genres || tagConfig.apiParams.countries || tagConfig.apiParams.tags || tagConfig.title;
                 const sortMap = { 'T': 'recommend', 'R': 'time', 'S': 'rank' };
                 const newApiSortParam = tagConfig.apiParams.sort || tagConfig.apiSort;
                 oldApiSort = sortMap[newApiSortParam] || (['recommend', 'time', 'rank'].includes(newApiSortParam) ? newApiSortParam : 'recommend');
             }
 
-            const targetUrl = `${doubanApiBase}/j/search_subjects?type=${oldApiType}&tag=${encodeURIComponent(oldApiTag)}&sort=${oldApiSort}&page_limit=${window.homePageItemsPerTag}&page_start=0`;
-            const oldApiCacheKey = `${cacheKeyPrefix}old_${encodeURIComponent(targetUrl)}`;
-            console.log(`[Home Page Waterfall] (${useOnlyOldApi ? 'Old API Mode Fallback' : 'Old API Config'}) Preparing Old API fetch for section "${tagConfig.title}" (tag: ${oldApiTag}, type: ${oldApiType}, sort: ${oldApiSort})`);
-            data = await fetchAndCacheDoubanData(oldApiCacheKey, fetchDoubanData, targetUrl);
+            if (oldApiType !== 'movie' && oldApiType !== 'tv') oldApiType = ['电视剧', '综艺'].includes(oldApiType) ? 'tv' : 'movie';
+            const fetchPool = (type, poolSize) => fetchHomeSectionPool(type, oldApiTag, oldApiSort, poolSize);
+            if (tagConfig.title === '热门推荐' || tagConfig.title === '最新上线') {
+                const [movies, shows] = await Promise.all([fetchPool('movie', 30), fetchPool('tv', 30)]);
+                data = {
+                    subjects: mixDailySubjects(movies && movies.subjects, shows && shows.subjects, itemsPerTag, tagConfig.title, dayIndex),
+                    error: (movies && movies.error) || (shows && shows.error)
+                };
+            } else {
+                const poolSize = oldApiSort === 'time' ? 24 : 36;
+                data = await fetchPool(oldApiType, poolSize);
+                if (data && Array.isArray(data.subjects)) {
+                    data = { ...data, subjects: pickDailySubjects(data.subjects, itemsPerTag, tagConfig.title, dayIndex) };
+                }
+            }
         }
         
+        } catch (error) {
+            data = { subjects: [], error };
+        }
+        if (feedToken !== window.homeFeedToken) return;
         try {
-            // data is already awaited from fetchAndCacheDoubanData
             if (data && data.subjects && data.subjects.length > 0) {
-                if (typeof renderDoubanCardsAsCarousel === 'function') {
-                    renderDoubanCardsAsCarousel(data, carouselTrack, tagConfig.type, tagConfig.apiTag);
-                } else {
-                    console.error('renderDoubanCardsAsCarousel function not found');
-                    carouselTrack.innerHTML = `<div class="text-red-400 p-4">UI Error</div>`;
-                }
-                const hero = document.getElementById('home-hero');
+                renderDoubanCardsAsCarousel(data, carouselTrack);
+                const hero = tagConfig.shortDrama ? null : document.getElementById('home-hero');
                 if (hero && hero.querySelector('.cinema-hero-placeholder') && typeof renderHomeHeroCarousel === 'function') {
                     renderHomeHeroCarousel(data.subjects, tagConfig.title);
-                } else if (hero && hero.querySelector('.cinema-hero-placeholder') && typeof renderHomeHero === 'function') {
-                    renderHomeHero(data.subjects[0], tagConfig.title);
-                }
-                if (typeof placeContinueWatchingAfterHot === 'function') {
-                    placeContinueWatchingAfterHot();
                 }
             } else {
-                carouselTrack.innerHTML = `<div class="text-gray-400 p-4">${tagConfig.title}: 暂无内容</div>`;
+                carouselTrack.innerHTML = data && data.error
+                    ? '<div class="col-span-full list-status">加载失败 <button type="button" data-home-retry>重试</button></div>'
+                    : `<div class="text-gray-400 p-4">${tagConfig.title}: 暂无内容</div>`;
             }
         } catch (error) {
             console.error(`处理豆瓣首页数据失败 (Title: ${tagConfig.title}):`, error);
-            carouselTrack.innerHTML = `<div class="text-red-400 p-4">❌ 加载 ${tagConfig.title} 失败</div>`;
+            carouselTrack.innerHTML = '<div class="col-span-full list-status">加载失败 <button type="button" data-home-retry>重试</button></div>';
         }
     } // End for loop
+    if (window.homePageCurrentTagIndex >= window.homePageActiveTags.length) window.noMoreHomePageTags = true;
     
     if (bottomSpinner) { 
         if (window.noMoreHomePageTags) {
@@ -292,16 +376,81 @@ async function loadNextBatchOfHomePageTags() {
     setTimeout(() => {
         const isScrollable = document.documentElement.scrollHeight > document.documentElement.clientHeight;
         if (!isScrollable && !window.noMoreHomePageTags && !window.isLoadingHomePageItems) {
-            console.log("Content is not scrollable, loading next batch of home page tags...");
             loadNextBatchOfHomePageTags();
         }
     }, 100); // 100ms delay should be enough for rendering
 }
 
+function openHomeSectionInLibrary(tagConfig) {
+    if (!tagConfig || typeof navigateToTab !== 'function') return;
+    const params = tagConfig.apiParams || {};
+    const typeHint = tagConfig.typeForCatView || tagConfig.type || 'movie';
+    const isTv = ['tv', '电视剧', '综艺'].includes(typeHint);
+    const sortToOld = { T: 'recommend', R: 'time', S: 'rank' };
+    const sortToNew = { recommend: 'T', time: 'R', rank: 'S' };
+    const rawSort = params.sort || tagConfig.apiSort || 'recommend';
+    const oldSort = sortToOld[rawSort] || (sortToNew[rawSort] ? rawSort : 'recommend');
+    let tag = tagConfig.apiTag || '热门';
+    if (tagConfig.useNewApi) tag = params.genres || params.countries || params.tags || tag;
+    if (tag === '电影' || tag === '电视剧') tag = '热门';
+
+    let libraryType = isTv ? '电视剧' : '电影';
+    if (tag === '综艺') libraryType = '综艺';
+    else if (tag === '动画' || tag === '日本动画') libraryType = '动漫';
+    else if (tagConfig.shortDrama) libraryType = '短剧';
+    else if (tagConfig.title === '热门推荐' || tagConfig.title === '最新上线') libraryType = '全部';
+    if (tagConfig.libraryType) libraryType = tagConfig.libraryType;
+
+    window.libraryActiveType = libraryType;
+    window.libraryJumpChannel = libraryType;
+    window.libraryChannelNeedsReset = false;
+    sessionStorage.setItem('libraryActiveType', libraryType);
+
+    const tvRegions = { '美剧': '美国', '英剧': '英国', '韩剧': '韩国', '日剧': '日本', '国产剧': '中国大陆', '港剧': '香港' };
+    const region = tvRegions[tag] || (['华语', '欧美', '韩国', '日本'].includes(tag) ? tag : '');
+    // 最新和高分已由排序表达，避免筛选栏重复显示
+    const coveredBySort = (tag === '最新' && oldSort === 'time') || (tag === '豆瓣高分' && oldSort === 'rank');
+    const filters = {
+        selectedContentType: isTv ? '电视剧' : '电影',
+        selectedTheme: region || coveredBySort ? '热门' : tag,
+        selectedRegion: region,
+        apiType: isTv ? 'tv' : 'movie',
+        apiTag: isTv ? '热门' : '电影',
+        sort: oldSort,
+        start: 0
+    };
+    window.currentOldApiFilters = filters;
+    const state = { mode: 'oldApi', filters };
+
+    sessionStorage.setItem('filterPageState', JSON.stringify({ ...state, scrollTop: 0, resultsHTML: '', resultsCount: '0', noMoreItems: false }));
+    if (typeof closeLibraryFilterSheet === 'function') closeLibraryFilterSheet();
+    navigateToTab('filter');
+    window.scrollTo(0, 0);
+    if (typeof applySearchPageFilters === 'function') applySearchPageFilters();
+}
+
+document.addEventListener('click', function (event) {
+    if (event.target.closest && event.target.closest('[data-home-retry]')) {
+        initHomePageDoubanContent();
+        return;
+    }
+    if (event.target.closest && event.target.closest('[data-channel-retry]')) {
+        window.noMoreCategoryItems = false;
+        loadMoreCategoryItems(window.currentCategoryPageStart === 0);
+        return;
+    }
+    const moreButton = event.target.closest && event.target.closest('[data-home-more]');
+    if (!moreButton) return;
+    const tagConfig = (window.homePageActiveTags || []).find(tag => tag.title === moreButton.dataset.homeMore);
+    openHomeSectionInLibrary(tagConfig);
+});
+
 function initHomePageDoubanContent() {
     const recommendationsContainer = document.getElementById('douban-recommendations-container');
     if (!recommendationsContainer) return;
     recommendationsContainer.innerHTML = '';
+    window.homeFeedToken = (window.homeFeedToken || 0) + 1;
+    window.homeFeedApiMode = 'ready';
     if (typeof resetHomeHero === 'function') resetHomeHero();
     if (typeof renderContinueWatching === 'function') renderContinueWatching();
 
@@ -311,236 +460,8 @@ function initHomePageDoubanContent() {
         return;
     }
 
-    window.homePageActiveTags = [];
-    const currentMovieOrTvType = window.doubanMovieTvCurrentSwitch === 'movie' ? '电影' : '电视剧';
-    const newApiSortMap = { '热度': 'T', '时间': 'R', '评分': 'S' };
-
-    window.homePageActiveTags.push({ title: '热门推荐', apiTag: '热门', apiSort: 'recommend', type: window.doubanMovieTvCurrentSwitch, useNewApi: false });
-    window.homePageActiveTags.push({ title: '最新上线', apiTag: '最新', apiSort: 'time', type: window.doubanMovieTvCurrentSwitch, useNewApi: false });
-
-    // Chart sections that used top_list API are removed from here.
-    // const chartSectionsToAdd = [
-    //     { title: '剧情片排行榜', chartGenreName: '剧情', typeForCatView: '剧情' },
-    //     { title: '喜剧片排行榜', chartGenreName: '喜剧', typeForCatView: '喜剧' },
-    //     { title: '科幻片排行榜', chartGenreName: '科幻', typeForCatView: '科幻' },
-    // ];
-    // chartSectionsToAdd.forEach(chart => {
-    //     window.homePageActiveTags.push({
-    //         title: chart.title,
-    //         isChart: true,
-    //         chartGenreName: chart.chartGenreName,
-    //         typeForCatView: chart.typeForCatView
-    //     });
-    // });
-
-    const extraContentTypes = [
-        // For New API: 'tags' can be '综艺', '动画', '纪录片', '短片'.
-        // For Old API fallback: typeForCatView helps determine 'movie' or 'tv'.
-        // '综艺' is typically TV.
-        { title: '热门综艺', typeForCatView: '综艺', apiParams: { tags: '综艺', sort: newApiSortMap['热度'] } },
-        
-        // '动画' can be movie or TV series.
-        { title: '热门动画电影', typeForCatView: '动画', apiParams: { tags: '动画', genres: '动画', /*could add &movie_type=feature if new API supports*/ sort: newApiSortMap['热度'] } }, // Assuming '动画' tag implies movies for New API, or typeForCatView maps to movie for old.
-        { title: '热门动画剧集', typeForCatView: '电视剧', apiParams: { tags: '动画', /* genres: '动画', */ sort: newApiSortMap['热度'] } }, // Changed: Use tags: '动画' primarily. If new API returns mixed, client-side filtering might be needed if type field exists in items. Old API fallback uses '日本动画' for TV.
-
-        // '纪录片' can be movie or TV series.
-        { title: '高分纪录片电影', typeForCatView: '纪录片', apiParams: { tags: '纪录片', genres: '纪录片', sort: newApiSortMap['评分'] } },
-        { title: '高分纪录片剧集', typeForCatView: '电视剧', apiParams: { tags: '电视剧', genres: '纪录片', sort: newApiSortMap['评分'] } },
-
-        // '短片' is typically movie.
-        { title: '精选短片', typeForCatView: '短片', apiParams: { tags: '短片', sort: newApiSortMap['评分'] } },
-    ];
-    extraContentTypes.forEach(ct => {
-        let oldApiFallbackTag = ct.apiParams.genres || ct.apiParams.tags || ct.title;
-        // For "热门动画剧集", if falling back to old API, "日本动画" might be a better tag than just "动画" for type=tv.
-        if (ct.title === '热门动画剧集') {
-            oldApiFallbackTag = '日本动画'; 
-        }
-        homePageActiveTags.push({
-            title: ct.title,
-            apiParams: { ...ct.apiParams, range: `0,${window.homePageItemsPerTag}`, start: '0' },
-            useNewApi: (ct.title === '热门动画剧集' ? false : true), // Force Old API for "热门动画剧集" on homepage
-            type: ct.typeForCatView, 
-            apiTag: oldApiFallbackTag, // This apiTag is used for the old API fallback
-            apiSort: ct.apiParams.sort 
-        });
-    });
-
-    const genreSections = [
-        { title: `科幻${currentMovieOrTvType}`, typeForCatView: currentMovieOrTvType, apiParams: { tags: currentMovieOrTvType, genres: '科幻', sort: newApiSortMap['评分'] } },
-        { title: `喜剧${currentMovieOrTvType}`, typeForCatView: currentMovieOrTvType, apiParams: { tags: currentMovieOrTvType, genres: '喜剧', sort: newApiSortMap['评分'] } },
-        { title: `动作${currentMovieOrTvType}`, typeForCatView: currentMovieOrTvType, apiParams: { tags: currentMovieOrTvType, genres: '动作', sort: newApiSortMap['热度'] } },
-        { title: '美国科幻电影', typeForCatView: '电影', apiParams: { tags: '电影', genres: '科幻', countries: '美国', sort: newApiSortMap['评分'] } },
-    ];
-    genreSections.forEach(gs => {
-        homePageActiveTags.push({
-            title: gs.title,
-            apiParams: { ...gs.apiParams, range: `0,${window.homePageItemsPerTag}`, start: '0' }, // New API uses range
-            useNewApi: true,
-            type: gs.typeForCatView,
-            apiTag: gs.apiParams.genres || gs.apiParams.countries || gs.title, 
-            apiSort: gs.apiParams.sort
-        });
-    });
-    
-    // Old API sections (movieChartNames, tvChartNames)
-    // These are already designed for the old API, so they don't need `useNewApi: true` or `apiParams`
-    const charts = window.doubanMovieTvCurrentSwitch === 'movie' ? movieChartNames : tvChartNames;
-    Object.keys(charts).forEach(chartName => {
-        if (!window.homePageActiveTags.some(tag => tag.title === chartName)) { 
-            window.homePageActiveTags.push({
-                title: chartName,
-                apiTag: charts[chartName].tag, // Used by old API path
-                apiSort: charts[chartName].sort, // Used by old API path
-                type: window.doubanMovieTvCurrentSwitch, // Used by old API path
-                useNewApi: false // Explicitly use old API structure
-            });
-        }
-    });
-
-    const currentBaseTags = window.doubanMovieTvCurrentSwitch === 'movie' ? window.movieTags : window.tvTags;
-    currentBaseTags.forEach(tag => {
-        if (!window.homePageActiveTags.some(t => t.title === tag || (t.apiTag === tag && t.type === window.doubanMovieTvCurrentSwitch && !t.useNewApi))) {
-            window.homePageActiveTags.push({
-                title: tag,
-                apiTag: tag,
-                apiSort: 'recommend', 
-                type: window.doubanMovieTvCurrentSwitch,
-                useNewApi: false
-            });
-        }
-    });
-    
-    
-    // Helper function to generate a unique key for a tag's data source
-    function getTagSourceKey(tagInfo) {
-        if (tagInfo.isChart && tagInfo.chartGenreName) {
-            return `chart_${tagInfo.chartGenreName}`;
-        } else if (tagInfo.useNewApi && tagInfo.apiParams) {
-            // Sort apiParams keys for consistent stringification
-            const sortedParams = {};
-            Object.keys(tagInfo.apiParams).sort().forEach(key => {
-                // Exclude 'range' and 'start' from the key as they are for pagination, not source identity
-                if (key !== 'range' && key !== 'start') {
-                    sortedParams[key] = tagInfo.apiParams[key];
-                }
-            });
-            return `new_${JSON.stringify(sortedParams)}`;
-        } else if (!tagInfo.useNewApi && tagInfo.apiTag && tagInfo.apiSort && tagInfo.type) {
-            return `old_${tagInfo.type}_${tagInfo.apiTag}_${tagInfo.apiSort}`;
-        }
-        // Fallback key based on title if other properties are missing, though this is less ideal for source uniqueness
-        console.warn('[Douban Home] Tag missing key properties for source identification:', tagInfo.title, tagInfo);
-        return `title_${tagInfo.title}`; 
-    }
-
-    const finalHomePageActiveTags = [];
-    const seenSourceKeys = new Map(); // Stores sourceKey -> index in finalHomePageActiveTags
-
-    for (const tagInfo of window.homePageActiveTags) {
-        const sourceKey = getTagSourceKey(tagInfo);
-        if (!seenSourceKeys.has(sourceKey)) {
-            finalHomePageActiveTags.push(tagInfo);
-            seenSourceKeys.set(sourceKey, { index: finalHomePageActiveTags.length - 1, title: tagInfo.title, useNewApi: tagInfo.useNewApi });
-            console.log(`[Douban Home Dedupe] Adding: "${tagInfo.title}" (Key: ${sourceKey})`);
-        } else {
-            const existingEntry = seenSourceKeys.get(sourceKey);
-            const existingTag = finalHomePageActiveTags[existingEntry.index];
-            console.log(`[Douban Home Dedupe] Duplicate sourceKey "${sourceKey}" for new tag "${tagInfo.title}". Existing: "${existingTag.title}".`);
-            // Preference logic:
-            // 1. If new tag uses New API and old one doesn't, replace.
-            // 2. If both use same API type, generally keep the first one unless a more specific title is preferred (e.g. "正在热映" vs "热门推荐")
-            //    For now, we'll keep the existing one if API types are the same, unless the new one is explicitly preferred.
-            //    The "热门推荐" vs "正在热映" case: "正在热映" is from movieChartNames, "热门推荐" is added manually. Both are old API.
-            //    If '正在热映' (key: old_movie_热门_recommend) comes first, and then '热门推荐' (same key) comes, '热门推荐' will be skipped.
-            if (tagInfo.useNewApi && !existingTag.useNewApi) {
-                console.log(`[Douban Home Dedupe] Replacing "${existingTag.title}" with "${tagInfo.title}" (New API preferred).`);
-                finalHomePageActiveTags[existingEntry.index] = tagInfo;
-                seenSourceKeys.set(sourceKey, { index: existingEntry.index, title: tagInfo.title, useNewApi: tagInfo.useNewApi });
-            } else if (!tagInfo.useNewApi && existingTag.useNewApi) {
-                 console.log(`[Douban Home Dedupe] Keeping "${existingTag.title}" (New API preferred over "${tagInfo.title}").`);
-            } else {
-                // Both new or both old. Keep the one with a more specific or generally preferred title if possible.
-                // This part can be tricky. For "正在热映" vs "热门推荐", they have the same old API key.
-                // We want to ensure "正在热映" is kept if it's for movies.
-                // The current loop order might matter. Let's log which one is kept.
-                // If `movieChartNames` are processed before the manually added "热门推荐", "正在热映" would be `existingTag`.
-                // If "热门推荐" (title) is less desirable than `existingTag.title` for the same key, we keep `existingTag`.
-                if (existingTag.title === '热门推荐' || existingTag.title === '最新上线') {
-                    console.log(`[Douban Home Dedupe] Keeping lead section "${existingTag.title}" over "${tagInfo.title}" for key "${sourceKey}".`);
-                } else if (tagInfo.title === '热门推荐' || tagInfo.title === '最新上线') {
-                    console.log(`[Douban Home Dedupe] Replacing "${existingTag.title}" with lead section "${tagInfo.title}" for key "${sourceKey}".`);
-                    finalHomePageActiveTags[existingEntry.index] = tagInfo;
-                    seenSourceKeys.set(sourceKey, { index: existingEntry.index, title: tagInfo.title, useNewApi: tagInfo.useNewApi });
-                } else {
-                    console.log(`[Douban Home Dedupe] Keeping existing "${existingTag.title}" over "${tagInfo.title}" for key "${sourceKey}" (same API type, no strong preference or first one encountered).`);
-                }
-            }
-        }
-    }
-    window.homePageActiveTags = finalHomePageActiveTags;
-    console.log('[Douban Home] Final unique active tags count:', window.homePageActiveTags.length);
-    window.homePageActiveTags.forEach(tag => console.log(`  - ${tag.title} (useNewApi: ${tag.useNewApi}, isChart: ${!!tag.isChart}, Key: ${getTagSourceKey(tag)})`));
-
-
-    // Randomize home page tags order on first load of the session
-    const RUSTYTV_SHUFFLED_TAG_ORDER_KEY = 'rustyTvShuffledHomePageTagOrder';
-    try {
-        const storedOrderJson = sessionStorage.getItem(RUSTYTV_SHUFFLED_TAG_ORDER_KEY);
-        if (storedOrderJson && window.homePageActiveTags.length > 0) { // Only apply if there are tags and stored order
-            const storedTitles = JSON.parse(storedOrderJson);
-            const currentTagsMap = new Map(window.homePageActiveTags.map(tag => [tag.title, tag]));
-            const reorderedTags = [];
-            const presentTagsFromStoredOrder = new Set();
-
-            // Add tags based on stored order
-            for (const title of storedTitles) {
-                if (currentTagsMap.has(title)) {
-                    const tag = currentTagsMap.get(title);
-                    reorderedTags.push(tag);
-                    presentTagsFromStoredOrder.add(tag.title);
-                }
-            }
-
-            // Add any new tags from current code that weren't in the stored order
-            // These will be appended at the end, maintaining their relative order from finalHomePageActiveTags
-            for (const tag of window.homePageActiveTags) {
-                if (!presentTagsFromStoredOrder.has(tag.title)) {
-                    reorderedTags.push(tag);
-                }
-            }
-            
-            window.homePageActiveTags = reorderedTags;
-            console.log('[Douban Home] Applied stored tag order.');
-
-        } else if (window.homePageActiveTags.length > 0) { // No stored order, or tags list was empty before
-            shuffleArray(window.homePageActiveTags);
-            const titlesToStore = window.homePageActiveTags.map(tag => tag.title);
-            sessionStorage.setItem(RUSTYTV_SHUFFLED_TAG_ORDER_KEY, JSON.stringify(titlesToStore));
-            console.log('[Douban Home] Shuffled tags and stored order for this session.');
-        }
-        const leadTitles = ['热门推荐', '最新上线'];
-        const leadTags = [];
-        leadTitles.forEach(title => {
-            const index = window.homePageActiveTags.findIndex(tag => tag.title === title);
-            if (index >= 0) leadTags.push(window.homePageActiveTags.splice(index, 1)[0]);
-        });
-        if (!leadTags.some(tag => tag.title === '热门推荐')) {
-            leadTags.unshift({ title: '热门推荐', apiTag: '热门', apiSort: 'recommend', type: window.doubanMovieTvCurrentSwitch, useNewApi: false });
-        }
-        if (!leadTags.some(tag => tag.title === '最新上线')) {
-            leadTags.push({ title: '最新上线', apiTag: '最新', apiSort: 'time', type: window.doubanMovieTvCurrentSwitch, useNewApi: false });
-        }
-        window.homePageActiveTags = leadTags.concat(window.homePageActiveTags);
-        // If window.homePageActiveTags is empty, do nothing regarding shuffle/storage.
-    } catch (e) {
-        console.error('[Douban Home] Error handling shuffled tag order:', e);
-        // Fallback: shuffle if there was an error reading/parsing, but don't save.
-        if (window.homePageActiveTags.length > 0) {
-            shuffleArray(window.homePageActiveTags);
-            console.warn('[Douban Home] Shuffled tags due to error in stored order processing; new order not saved for this session.');
-        }
-    }
+    const selectedSections = getSelectedHomeSections();
+    window.homePageActiveTags = HOME_SECTION_CATALOG.filter(section => selectedSections.includes(section.id));
 
     window.homePageCurrentTagIndex = 0;
     window.noMoreHomePageTags = false;
@@ -556,6 +477,14 @@ function initHomePageDoubanContent() {
         recommendationsContainer.innerHTML = '<p class="text-center text-gray-500 py-8">暂无可推荐的豆瓣内容分类。</p>';
         return;
     }
+    if (window.homePageActiveTags.every(section => section.shortDrama) && typeof renderHomeHeroCarousel === 'function') {
+        const feedToken = window.homeFeedToken;
+        fetchHomeSectionPool('movie', '热门', 'recommend', 30).then(pool => {
+            if (feedToken !== window.homeFeedToken) return;
+            const subjects = pickDailySubjects(pool && pool.subjects, window.homePageItemsPerTag, '热门推荐', getHomeDayIndex());
+            if (subjects && subjects.length) renderHomeHeroCarousel(subjects, '热门推荐');
+        }).catch(() => {});
+    }
     loadNextBatchOfHomePageTags(); 
 }
 
@@ -563,7 +492,6 @@ function initHomePageDoubanContent() {
 let doubanToggleListenerBound = false;
 
 function initDouban(options = {}) { 
-    console.log('[DoubanInit] Initializing Douban with options:', options);
     
     const initialState = options.initialState || null;
     const isFirstLoadOrForceMain = !sessionStorage.getItem('doubanState') && !initialState || options.forceMainView;
@@ -628,17 +556,16 @@ function initDouban(options = {}) {
         }
     }
 
-    loadUserTags(); 
-
-    const newApiSortMap = { '热度': 'T', '时间': 'R', '评分': 'S' };
-
     window.homepageTopNavTags = [
         { title: '首页', home: true },
-        { title: '电视剧', typeForCatView: 'tv', apiTag: '热门', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '电视剧', sort: newApiSortMap['热度'] } },
-        { title: '电影', typeForCatView: 'movie', apiTag: '热门', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '电影', sort: newApiSortMap['热度'] } },
-        { title: '综艺', typeForCatView: '综艺', apiTag: '综艺', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '综艺', sort: newApiSortMap['热度'] } },
-        { title: '动漫', typeForCatView: '动画', apiTag: '动画', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '动画', sort: newApiSortMap['热度'] } },
-        { title: '短剧', typeForCatView: '短片', apiTag: '短片', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '短片', sort: newApiSortMap['热度'] } }
+        { title: '电视剧', typeForCatView: 'tv', apiTag: '热门', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '电视剧', sort: 'T' } },
+        { title: '电影', typeForCatView: 'movie', apiTag: '热门', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '电影', sort: 'T' } },
+        { title: '综艺', typeForCatView: '综艺', apiTag: '综艺', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '综艺', sort: 'T' } },
+        { title: '动漫', typeForCatView: '动画', apiTag: '动画', apiSort: 'recommend', useNewApi: true, apiParams: { tags: '动画', sort: 'T' } },
+        { title: '短剧', typeForCatView: '短剧', apiTag: '短剧', apiSort: 'recommend', useNewApi: false, shortDrama: true },
+        { title: '纪录片', typeForCatView: '纪录片', apiTag: '纪录片', apiSort: 'recommend', useNewApi: false, channel: 'documentary' },
+        { title: '漫剧', typeForCatView: '漫剧', apiTag: '漫剧', apiSort: 'recommend', useNewApi: false, channel: 'comic' },
+        { title: '少儿', typeForCatView: '少儿', apiTag: '儿童', apiSort: 'recommend', useNewApi: false, channel: 'kids' }
     ];
 
 
@@ -655,12 +582,12 @@ function initDouban(options = {}) {
     } else if (window.doubanCurrentTag && window.doubanCurrentTag !== '__HOME__' && window.doubanCurrentTag !== '首页') {
         const activeTagConfig = (window.homepageTopNavTags || []).find(tag => tag.title === window.doubanCurrentTag);
         if (activeTagConfig && typeof openHomeChannel === 'function') {
-            openHomeChannel(activeTagConfig);
+            if (!(isHomeChannelVisible() && window.currentCategoryViewTag === activeTagConfig.title)) openHomeChannel(activeTagConfig);
         } else {
             initHomePageDoubanContent();
         }
-    } else if (document.getElementById('page-home').classList.contains('hidden') || !document.getElementById('page-category-view')?.classList.contains('hidden')) {
-        initHomePageDoubanContent(); 
+    } else if (!document.querySelector('#douban-recommendations-container .home-tag-section')) {
+        initHomePageDoubanContent();
     }
     
     let tagToSave = isFirstLoadOrForceMain ? '__HOME__' : window.doubanCurrentTag;
@@ -787,7 +714,7 @@ function navigateToCategoryView(categoryName, type, sourceConfig = null) {
     window.noMoreCategoryItems = false;
 
     const titleEl = document.getElementById('category-view-title');
-    if (titleEl) titleEl.textContent = categoryName.replace(/</g, '<').replace(/>/g, '>');
+    if (titleEl) titleEl.textContent = categoryName;
     
     const gridEl = document.getElementById('category-items-grid');
     if (gridEl) gridEl.innerHTML = ''; 
@@ -795,6 +722,37 @@ function navigateToCategoryView(categoryName, type, sourceConfig = null) {
     loadMoreCategoryItems(true); 
 
     window.scrollTo(0, 0); 
+}
+
+// 把剧集和电影两路内容交错成一页
+async function fetchMixedChannelPage(fetchTv, fetchMovie, start) {
+    const half = window.categoryItemsPerPage / 2;
+    const [tv, movie] = await Promise.all([fetchTv(start, half), fetchMovie(start, half)]);
+    const shows = (tv && tv.subjects) || [];
+    const movies = (movie && movie.subjects) || [];
+    const error = (tv && tv.error) || (movie && movie.error);
+    if (error && !shows.length && !movies.length) return { subjects: [], error };
+    return {
+        subjects: mixLibrarySubjects(shows, movies),
+        hasMore: shows.length >= half || movies.length >= half,
+        nextStart: start + half
+    };
+}
+
+function fetchHomeChannelPage(channel, start) {
+    if (channel === 'comic') return fetchComicDramas(start);
+    if (channel === 'kids') {
+        return fetchMixedChannelPage(
+            (offset, count) => fetchDoubanRecommend('tv', '儿童,动画', offset, count),
+            (offset, count) => fetchDoubanRecommend('movie', '儿童,动画', offset, count),
+            start
+        );
+    }
+    return fetchMixedChannelPage(
+        (offset, count) => fetchOldApiSubjects('tv', '纪录片', 'recommend', count, offset),
+        (offset, count) => fetchOldApiSubjects('movie', '纪录片', 'recommend', count, offset),
+        start
+    );
 }
 
 async function loadMoreCategoryItems(isInitialLoad = false) {
@@ -812,64 +770,25 @@ async function loadMoreCategoryItems(isInitialLoad = false) {
     const spinner = surface.spinner;
     if (spinner) spinner.classList.remove('hidden');
 
-    let url;
-    let usingNewAPIForCategory = false;
-    const useOnlyOldApiCategory = typeof isDoubanOldApiOnly === 'function' ? isDoubanOldApiOnly() : localStorage.getItem('doubanApiMode') !== 'true';
+    if (spinner) spinner.innerHTML = '<p>正在加载...</p>';
 
-
-    if (!useOnlyOldApiCategory && sourceTagConfig && sourceTagConfig.useNewApi && sourceTagConfig.apiParams) {
-        const paramsForNewApi = { ...sourceTagConfig.apiParams }; 
-        paramsForNewApi.start = window.currentCategoryPageStart.toString();
-        paramsForNewApi.range = '0,10'; 
-        usingNewAPIForCategory = true; 
-    } else { 
-        // Use Old API logic for category view
-        let apiTagForOld;
-        if (sourceTagConfig) {
-            // If coming from a homepage section, use its defined apiTag if available, otherwise title.
-            // The apiTag in sourceConfig should be the actual tag name (e.g., "综艺", "动画")
-            apiTagForOld = sourceTagConfig.apiTag || sourceTagConfig.title;
-        } else {
-            // If navigating directly to category view (e.g. from top nav), currentCategoryViewTag is the title/tag.
-            apiTagForOld = window.currentCategoryViewTag;
-        }
-
-        let apiSortForOld = 'recommend'; 
-        let typeForOldApi = sourceTagConfig ? sourceTagConfig.typeForCatView : window.currentCategoryViewType;
-
-        // Ensure typeForOldApi is 'movie' or 'tv'
-        if (typeForOldApi !== 'movie' && typeForOldApi !== 'tv') {
-             if (['动画', '短片', '纪录片'].includes(typeForOldApi)) typeForOldApi = 'movie';
-             else if (typeForOldApi === '综艺') typeForOldApi = 'tv';
-             else typeForOldApi = 'movie'; // Default for other unknown types
-        }
-        
-        // Determine sort order for old API
-        if (sourceTagConfig) {
-            if (sourceTagConfig.useNewApi && sourceTagConfig.apiParams && sourceTagConfig.apiParams.sort) {
-                const sortMap = { 'T': 'recommend', 'R': 'time', 'S': 'rank' };
-                apiSortForOld = sortMap[sourceTagConfig.apiParams.sort] || 'recommend';
-            } else if (!sourceTagConfig.useNewApi && sourceTagConfig.apiSort) {
-                apiSortForOld = sourceTagConfig.apiSort;
-            }
-        }
-        // If no sourceConfig or sort not derived, it defaults to 'recommend'
-        
-        const doubanApiBase = 'https://movie.douban.com';
-        url = `${doubanApiBase}/j/search_subjects?type=${typeForOldApi}&tag=${encodeURIComponent(apiTagForOld)}&sort=${apiSortForOld}&page_limit=${window.categoryItemsPerPage}&page_start=${window.currentCategoryPageStart}`;
-        console.log(`[CategoryView] (${useOnlyOldApiCategory ? 'Old API Mode' : 'Old API Config'}) Fetching: ${url}`);
-    }
-    
     try {
         let data;
-        if (usingNewAPIForCategory && !useOnlyOldApiCategory) { 
-            const fetchParams = { ...sourceTagConfig.apiParams }; 
-            fetchParams.start = window.currentCategoryPageStart.toString();
-            fetchParams.range = '0,10'; 
-            console.log(`[CategoryView] (New API Preferred) Fetching with params:`, fetchParams);
-            data = await fetchNewDoubanSearch(fetchParams);
+        if (sourceTagConfig && (sourceTagConfig.shortDrama || sourceTagConfig.title === '短剧')) {
+            data = await fetchShortDramas(window.currentCategoryPageStart);
+        } else if (sourceTagConfig && sourceTagConfig.channel) {
+            data = await fetchHomeChannelPage(sourceTagConfig.channel, window.currentCategoryPageStart);
         } else {
-            data = await fetchDoubanData(url); 
+            const apiTag = sourceTagConfig ? (sourceTagConfig.apiTag || sourceTagConfig.title) : window.currentCategoryViewTag;
+            let type = sourceTagConfig ? sourceTagConfig.typeForCatView : window.currentCategoryViewType;
+            if (type !== 'movie' && type !== 'tv') type = type === '综艺' ? 'tv' : 'movie';
+            let sort = 'recommend';
+            if (sourceTagConfig && sourceTagConfig.useNewApi && sourceTagConfig.apiParams && sourceTagConfig.apiParams.sort) {
+                sort = ({ T: 'recommend', R: 'time', S: 'rank' })[sourceTagConfig.apiParams.sort] || 'recommend';
+            } else if (sourceTagConfig && !sourceTagConfig.useNewApi && sourceTagConfig.apiSort) {
+                sort = sourceTagConfig.apiSort;
+            }
+            data = await fetchOldApiSubjects(type, apiTag, sort, window.categoryItemsPerPage, window.currentCategoryPageStart);
         }
 
         if (requestToken !== (window.categoryLoadToken || 0)) {
@@ -884,6 +803,8 @@ async function loadMoreCategoryItems(isInitialLoad = false) {
             return;
         }
 
+        if (data.error && !data.subjects.length) throw data.error;
+
         if (typeof renderCategoryGridCards === 'function') { 
             renderCategoryGridCards(data, surface.grid);
         } else {
@@ -892,25 +813,23 @@ async function loadMoreCategoryItems(isInitialLoad = false) {
 
         if (data.subjects.length === 0 && isInitialLoad) {
              window.noMoreCategoryItems = true;
-             if (spinner) spinner.classList.add('hidden');
-        } else if (data.subjects.length < window.categoryItemsPerPage) {
+             if (spinner) spinner.innerHTML = '';
+        } else if (data.hasMore !== undefined ? !data.hasMore : data.subjects.length < window.categoryItemsPerPage) {
             window.noMoreCategoryItems = true;
             if (spinner) spinner.innerHTML = '<p class="text-gray-500">没有更多内容了</p>';
         }
-        window.currentCategoryPageStart += data.subjects.length; 
+        window.currentCategoryPageStart = data.nextStart !== undefined ? data.nextStart : window.currentCategoryPageStart + data.subjects.length;
     } catch (error) {
         if (requestToken !== (window.categoryLoadToken || 0)) {
             return;
         }
         console.error("Error loading category items:", error);
-        if (spinner) spinner.innerHTML = '<p class="text-red-500">加载失败，请稍后重试</p>';
+        if (spinner) spinner.innerHTML = '<div class="list-status">加载失败 <button type="button" data-channel-retry>重试</button></div>';
         window.noMoreCategoryItems = true; 
     } finally {
         if (requestToken === (window.categoryLoadToken || 0)) {
             window.isLoadingCategoryItems = false;
-            if (window.noMoreCategoryItems && spinner && spinner.innerHTML.includes('加载更多')) {
-                // Keep the end-of-list message.
-            } else if (!window.noMoreCategoryItems && spinner) {
+            if (!window.noMoreCategoryItems && spinner) {
                 spinner.classList.add('hidden');
             }
         }
@@ -947,6 +866,4 @@ function handleScroll() {
     }
 }
 
-// Listen on both window and document to maximize compatibility
 window.addEventListener('scroll', handleScroll, { passive: true });
-document.addEventListener('scroll', handleScroll, { passive: true });

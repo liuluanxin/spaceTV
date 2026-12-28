@@ -1,3 +1,18 @@
+const EXTRA_CONFIG_KEYS = [
+    'homeSections',
+    'libraryChannels',
+    'episodesReversed',
+    'videoFavorites',
+    'videoSubscriptions',
+    'autoplayEnabled',
+    'defaultPlaybackRate',
+    'autoSkipIntroOutroEnabled',
+    'vod_skip_marks_v1',
+    'seriesIntroSeen_v1',
+    'dplayer-video-mode',
+    'dplayer-video-offset-y'
+];
+
 // 配置文件导入功能
 async function importConfig() {
     // showImportBox is assumed to be global or in ui.js
@@ -34,21 +49,21 @@ async function importConfig() {
                 'yellowFilterEnabled',
                 PLAYER_CONFIG.adFilteringStorage,
                 'doubanEnabled',
-                'doubanApiMode',
                 'themeMode',
                 'hasInitializedDefaults',
                 'viewingHistory',
-                SEARCH_HISTORY_KEY
+                SEARCH_HISTORY_KEY,
+                ...EXTRA_CONFIG_KEYS
             ]);
             for (let item in config.data) {
                 if (!allowedKeys.has(item)) continue;
                 localStorage.setItem(item, config.data[item]);
             }
-            localStorage.removeItem(PASSWORD_CONFIG.localStorageKey);
-            if (typeof showToast === 'function') showToast('配置文件导入成功，3 秒后自动刷新本页面。', 'success'); else console.log("Config imported successfully.");
+            sessionStorage.clear();
+            if (typeof showToast === 'function') showToast('配置文件导入成功，即将刷新。', 'success'); else console.log("Config imported successfully.");
             setTimeout(() => {
                 window.location.reload();
-            }, 3000);
+            }, 1000);
         } catch (error) {
             const message = (typeof error === 'string' ? error : (error instanceof Error ? error.message : '配置文件格式错误'));
             if (typeof showToast === 'function') showToast(`配置文件读取出错 (${message})`, 'error'); else console.error(`Config import error: ${message}`);
@@ -64,12 +79,11 @@ async function exportConfig() {
         'selectedAPIs',
         'customAPIs',
         'yellowFilterEnabled',
-        // 'adFilteringEnabled', // This key was in the original list but might be PLAYER_CONFIG.adFilteringStorage
         PLAYER_CONFIG.adFilteringStorage, // Using the constant from original app.js
         'doubanEnabled',
-        'doubanApiMode', // Added from initializeApp defaults
         'themeMode',
-        'hasInitializedDefaults'
+        'hasInitializedDefaults',
+        ...EXTRA_CONFIG_KEYS
     ];
     settingsToExport.forEach(key => {
         const value = localStorage.getItem(key);
@@ -104,6 +118,12 @@ async function exportConfig() {
 
 // 将字符串保存为文件
 function saveStringAsFile(content, fileName) {
+    if (window.SpaceTVNative) {
+        const result = window.SpaceTVNative.saveTextFile(fileName, content);
+        if (result === 'downloads') showToast('已保存到下载目录：' + fileName, 'success');
+        else if (!result) showToast('导出失败，请重试', 'error');
+        return;
+    }
     const blob = new Blob([content], { type: 'application/json;charset=utf-8' }); // Changed type to application/json
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -112,5 +132,5 @@ function saveStringAsFile(content, fileName) {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
+    setTimeout(function () { window.URL.revokeObjectURL(url); }, 1000);
 }

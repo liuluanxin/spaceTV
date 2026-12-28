@@ -1,135 +1,195 @@
 let currentParsedEpisodes = [];
 
-// 显示详情 - 修改为支持自定义API
-async function showDetails(id, vod_name, sourceCode) {
-    // 密码保护校验
-    if (window.isPasswordProtected && window.isPasswordVerified) { // Assuming these are globally available
-        if (window.isPasswordProtected() && !window.isPasswordVerified()) {
-            if (typeof showPasswordModal === 'function') showPasswordModal(); else console.error("showPasswordModal not defined");
-            return;
-        }
+function getDetailApiUrl(id, sourceCode) {
+    let baseDetailUrl;
+    if (String(sourceCode).startsWith('custom_')) {
+        const customApi = (typeof getCustomApiInfo === 'function') ? getCustomApiInfo(sourceCode.replace('custom_', '')) : null;
+        if (!customApi) throw new Error('Custom API not found for detail request');
+        baseDetailUrl = customApi.detail || customApi.url;
+    } else {
+        const apiSite = API_SITES[sourceCode];
+        if (!apiSite) throw new Error('API site config not found for detail request');
+        baseDetailUrl = apiSite.detail || apiSite.api;
     }
+    const url = baseDetailUrl + API_CONFIG.detail.path + encodeURIComponent(id);
+    if (!isSafeHttpUrl(url)) throw new Error('详情地址无效');
+    return url;
+}
+
+async function fetchVideoDetail(id, sourceCode) {
+    const data = await executeApiRequest(getDetailApiUrl(id, sourceCode), {
+        headers: API_CONFIG.detail.headers,
+        timeoutSecs: 15
+    });
+    return data && data.list && data.list.length > 0 ? data.list[0] : null;
+}
+
+function toPlainDetailText(value) {
+    if (!value) return '';
+    const doc = new DOMParser().parseFromString(String(value), 'text/html');
+    let text = doc.body.textContent || '';
+    if (/&[a-z#0-9]+;/i.test(text)) text = new DOMParser().parseFromString(text, 'text/html').body.textContent || '';
+    return text.replace(/\s+/g, ' ').trim();
+}
+
+function getDetailSourceName(sourceCode) {
+    if (String(sourceCode).startsWith('custom_')) {
+        const customApi = (typeof getCustomApiInfo === 'function') ? getCustomApiInfo(sourceCode.replace('custom_', '')) : null;
+        return customApi ? customApi.name : '';
+    }
+    return API_SITES[sourceCode] ? API_SITES[sourceCode].name : '';
+}
+
+function getDetailCoverCandidates(title, videoData, sources) {
+    const list = [];
+    const preferred = window.preferredDetailCover;
+    if (preferred && preferred.cover && normalizeSearchTitle(preferred.title) === normalizeSearchTitle(title)) list.push(preferred.cover);
+    if (videoData) list.push(videoData.vod_pic);
+    (sources || []).forEach(source => list.push(source.vod_pic));
+    return Array.from(new Set(list.filter(url => /^https?:\/\//i.test(String(url || ''))))).slice(0, 4);
+}
+
+// 当前海报加载失败时换用其他片源的海报
+async function resolveDetailCover(covers) {
+    const invoke = typeof getTauriInvoke === 'function' ? getTauriInvoke() : null;
+    if (!covers.length) return;
+    if (!invoke) {
+        const img = document.querySelector('#modalContent .detail-cover');
+        if (img) img.src = covers[0];
+        return;
+    }
+    const info = window.currentDetailInfo;
+    for (const cover of covers) {
+        try {
+            const objectUrl = await fetchCoverObjectUrl(cover, invoke);
+            if (window.currentDetailInfo !== info) return;
+            info.cover = cover;
+            const img = document.querySelector('#modalContent .detail-cover');
+            if (img) {
+                img.setAttribute('data-cover-url', cover);
+                img.classList.remove('object-contain');
+                img.src = objectUrl;
+            }
+            return;
+        } catch (error) { /* try next */ }
+    }
+}
+
+function renderDetailOverview(videoData, covers = []) {
+    if (!videoData) return '';
+    const cover = covers[0] || '';
+    const year = /^\d{4}$/.test(String(videoData.vod_year || '')) ? videoData.vod_year : '';
+    const meta = [year, videoData.vod_area, videoData.type_name, videoData.vod_remarks].map(toPlainDetailText).filter(Boolean).join(' · ');
+    const actors = toPlainDetailText(videoData.vod_actor);
+    const synopsis = toPlainDetailText(videoData.vod_content) || toPlainDetailText(videoData.vod_blurb);
+    if (!cover && !meta && !synopsis) return '';
+    return `
+        <div class="detail-overview">
+            ${cover ? `<img class="detail-cover" src="image/nomedia.png?v=yuzhou1" data-cover-url="${escapeHtml(cover)}" alt="" referrerpolicy="no-referrer">` : ''}
+            <div class="detail-info">
+                ${meta ? `<div class="detail-meta">${escapeHtml(meta)}</div>` : ''}
+                ${actors && actors !== '未知' && actors !== '内详' ? `<div class="detail-actors">主演：${escapeHtml(actors)}</div>` : ''}
+                <p class="detail-synopsis" data-detail-synopsis>${escapeHtml(synopsis || '暂无简介')}</p>
+            </div>
+        </div>`;
+}
+
+function renderDetailSources(sources, sourceCode) {
+    if (!sources || sources.length < 2) return '';
+    return `<div class="detail-sources">${sources.map(source => `
+        <button type="button" class="detail-source${source.source_code === sourceCode ? ' is-on' : ''}"
+            data-action="show-details" data-vod-id="${escapeHtml(source.vod_id)}"
+            data-vod-name="${escapeHtml(source.vod_name || '')}" data-source-code="${escapeHtml(source.source_code)}">${escapeHtml(source.source_name || source.source_code)}</button>`).join('')}</div>`;
+}
+
+function getWatchedEpisodeIndex(title, id, sourceCode) {
+    if (typeof getViewingHistory !== 'function' || typeof findHistoryItemIndex !== 'function') return -1;
+    const history = getViewingHistory();
+    const index = findHistoryItemIndex(history, { title, vodId: String(id), sourceCode });
+    return index === -1 ? -1 : Number(history[index].episodeIndex || 0);
+}
+
+let detailRequestId = 0;
+
+// 显示详情 - 修改为支持自定义API
+async function showDetails(id, vod_name, sourceCode, options = {}) {
     if (!id) {
         if (typeof showToast === 'function') showToast('视频ID无效', 'error'); else console.warn('showToast not defined');
         return;
     }
+    const requestId = ++detailRequestId;
     window.currentDetailId = String(id);
     window.currentDetailSourceCode = sourceCode || '';
     
     if (typeof showLoading === 'function') showLoading(); else console.log("Loading details..."); // Assuming showLoading is global
 
     try {
-        let apiParams = ''; // Not used with current direct URL construction
-        
-        let detailApiUrl;
-        // API_CONFIG and API_SITES assumed to be global
-        if (sourceCode.startsWith('custom_')) {
-            const customIndex = sourceCode.replace('custom_', '');
-            // getCustomApiInfo from api_management.js
-            const customApi = (typeof getCustomApiInfo === 'function') ? getCustomApiInfo(customIndex) : null;
-            if (!customApi) throw new Error('Custom API not found for detail request');
-            const baseDetailUrl = customApi.detail || customApi.url; 
-            detailApiUrl = baseDetailUrl + API_CONFIG.detail.path + encodeURIComponent(id);
-        } else {
-            const apiSite = API_SITES[sourceCode];
-            if (!apiSite) throw new Error('API site config not found for detail request');
-            const baseDetailUrl = apiSite.detail || apiSite.api; 
-            detailApiUrl = baseDetailUrl + API_CONFIG.detail.path + encodeURIComponent(id);
-        }
-
-        if (!isSafeHttpUrl(detailApiUrl)) {
-            throw new Error('详情地址无效');
-        }
-
-        let data;
-        if (typeof executeApiRequest === 'function') {
+        const knownSources = options.sources || (typeof getSearchGroupSources === 'function' ? getSearchGroupSources(id, sourceCode) : []);
+        let videoData = options.videoData;
+        if (!videoData) {
             try {
-                data = await executeApiRequest(detailApiUrl, {
-                    headers: API_CONFIG.detail.headers,
-                    timeoutSecs: 15
-                });
-            } catch (detailError) {
-                console.warn('executeApiRequest 详情失败，尝试备用请求:', detailError);
+                videoData = await fetchVideoDetail(id, sourceCode);
+            } catch (error) {
+                if (options.silent || options.sources || knownSources.length < 2) throw error;
             }
-        }
-        if (!data) {
-            if (tauriConstants && tauriConstants.invoke) {
-                const rustResponse = await tauriConstants.invoke('make_http_request', {
-                    options: {
-                        url: detailApiUrl,
-                        method: "GET",
-                        headers: API_CONFIG.detail.headers,
-                        timeout_secs: 15
+            if (requestId !== detailRequestId) return false;
+            // 当前片源不可用时自动换用同组的其他片源
+            if (!options.silent && !options.sources && knownSources.length > 1 && !(videoData && parsePlayableEpisodes(videoData.vod_play_url, videoData.vod_play_from).length)) {
+                for (const other of knownSources.filter(source => source.source_code !== sourceCode).slice(0, 3)) {
+                    const alternative = await fetchVideoDetail(other.vod_id, other.source_code).catch(() => null);
+                    if (requestId !== detailRequestId) return false;
+                    if (alternative && parsePlayableEpisodes(alternative.vod_play_url, alternative.vod_play_from).length) {
+                        videoData = alternative;
+                        id = other.vod_id;
+                        sourceCode = other.source_code;
+                        window.currentDetailId = String(id);
+                        window.currentDetailSourceCode = sourceCode;
+                        break;
                     }
-                });
-                if (!(rustResponse.status >= 200 && rustResponse.status < 300)) {
-                    throw new Error(`Failed to fetch details (via Rust). Status: ${rustResponse.status}`);
                 }
-                data = JSON.parse(rustResponse.body);
-            } else {
-                const response = await fetch(detailApiUrl, { headers: API_CONFIG.detail.headers });
-                if (!response.ok) throw new Error('详情请求失败');
-                data = await response.json();
+                if (!videoData) throw new Error('detail unavailable');
             }
         }
-        
+
         const modal = document.getElementById('modal');
-        const modalTitleEl = document.getElementById('modalTitle'); // Renamed to avoid conflict
+        const modalTitleEl = document.getElementById('modalTitle');
         const modalContent = document.getElementById('modalContent');
-        
-        const videoData = data.list && data.list.length > 0 ? data.list[0] : null;
 
-        let sourceNameDisplay = '';
-        if (videoData && videoData.source_name) {
-            sourceNameDisplay = videoData.source_name;
-        } else if (sourceCode) {
-            if (sourceCode.startsWith('custom_')) {
-                const customIndex = sourceCode.replace('custom_', '');
-                const customApi = (typeof getCustomApiInfo === 'function') ? getCustomApiInfo(customIndex) : null;
-                if (customApi) sourceNameDisplay = customApi.name;
-            } else if (API_SITES[sourceCode]) {
-                sourceNameDisplay = API_SITES[sourceCode].name;
-            }
-        }
-        const sourceNameSpan = sourceNameDisplay ? ` <span class="text-sm font-normal text-gray-400">(${(sourceNameDisplay || '').replace(/</g, '<').replace(/>/g, '>')})</span>` : '';
-        
-        const safeVodName = (vod_name || (videoData ? videoData.vod_name : '未知视频')).replace(/</g, '<').replace(/>/g, '>');
-        modalTitleEl.innerHTML = `<span class="break-words">${safeVodName}</span>${sourceNameSpan}`;
-        
-        // currentVideoTitle from app_globals.js
-        currentVideoTitle = vod_name || (videoData ? videoData.vod_name : '未知视频');
-        
-        let episodesRaw = videoData ? videoData.vod_play_url : null;
-        let parsedEpisodes = [];
+        const parsedEpisodes = videoData ? parsePlayableEpisodes(videoData.vod_play_url, videoData.vod_play_from) : [];
+        if (!parsedEpisodes.length && options.silent) return false;
 
-        if (episodesRaw && typeof episodesRaw === 'string') {
-            const firstSourceGroup = episodesRaw.split('$$$')[0]; 
-            if (firstSourceGroup) {
-                parsedEpisodes = firstSourceGroup.split('#').map(singleEpisodeStr => {
-                    const parts = singleEpisodeStr.split('$');
-                    if (parts.length > 1 && parts[1] && (parts[1].startsWith('http://') || parts[1].startsWith('https://') || parts[1].includes('.m3u8'))) {
-                        return { name: parts[0], url: parts[1].replace(/"/g, '"') };
-                    }
-                    return null;
-                }).filter(ep => ep && ep.url).map((ep, index) => ({ ...ep, index }));
-            }
-            console.log('[AppDebug] episodesRaw (full):', episodesRaw.substring(0, 200) + "..."); // Log only a preview
-            console.log('[AppDebug] firstSourceGroup used:', firstSourceGroup ? firstSourceGroup.substring(0, 200) + "..." : "N/A");
-            console.log('[AppDebug] parsedEpisodes.length:', parsedEpisodes.length);
-            // console.log('[AppDebug] parsedEpisodes content:', JSON.stringify(parsedEpisodes)); // Can be very long
-        }
-        
+        const sourceNameDisplay = (videoData && videoData.source_name) || getDetailSourceName(sourceCode);
+        const sourceNameSpan = sourceNameDisplay ? ` <span class="text-sm font-normal text-gray-400">(${escapeHtml(sourceNameDisplay)})</span>` : '';
+        const title = vod_name || (videoData ? videoData.vod_name : '未知视频');
+        modalTitleEl.innerHTML = `<span class="break-words">${escapeHtml(title)}</span>${sourceNameSpan}`;
+
+        currentVideoTitle = title;
+        const sources = knownSources;
+        window.currentDetailSources = sources;
+        const covers = getDetailCoverCandidates(title, videoData, sources);
+        window.currentDetailInfo = {
+            title,
+            cover: covers[0] || '',
+            episodeCount: parsedEpisodes.length,
+            remarks: videoData ? toPlainDetailText(videoData.vod_remarks) : ''
+        };
+        window.currentDetailWatchedIndex = getWatchedEpisodeIndex(title, id, sourceCode);
+
+        const overview = renderDetailOverview(videoData, covers) + renderDetailSources(sources, sourceCode);
+
         if (parsedEpisodes.length > 0) {
             currentEpisodes = parsedEpisodes.map(ep => ep.url); // currentEpisodes from app_globals.js
             currentParsedEpisodes = parsedEpisodes;
-            episodesReversed = false; // episodesReversed from app_globals.js
-            modalContent.innerHTML = `
-                <div class="flex justify-end mb-2">
-                    <button type="button" data-action="toggleEpisodeOrder" data-source="${sourceCode}" class="px-4 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex items-center space-x-1">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+            episodesReversed = localStorage.getItem('episodesReversed') === 'true';
+            const watched = parsedEpisodes[window.currentDetailWatchedIndex];
+            modalContent.innerHTML = `${overview}
+                <div class="detail-toolbar flex flex-wrap justify-end items-center gap-y-2 mb-2">
+                    ${watched ? `<span class="detail-watched-hint">上次看到 ${escapeHtml(getEpisodeLabel(watched, watched.index))}</span>` : ''}
+                    <button type="button" data-action="toggleEpisodeOrder" data-source="${escapeHtml(sourceCode)}" class="px-4 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex items-center space-x-1">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" style="transform:rotate(${episodesReversed ? 180 : 0}deg)">
                             <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-11a1 1 0 10-2 0v3.586L7.707 9.293a1 1 0 00-1.414 1.414l3 3a1 1 0 001.414 0l3-3a1 1 0 00-1.414-1.414L11 10.586V7z" clip-rule="evenodd" />
                         </svg>
-                        <span>倒序排列</span>
+                        <span>${episodesReversed ? '正序排列' : '倒序排列'}</span>
                     </button>
                     <button type="button" title="批量复制播放链接" data-action="copyLinks" class="ml-2 px-2 py-1 bg-[#222] hover:bg-[#333] border border-[#333] text-white rounded-lg transition">
                         <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -142,39 +202,31 @@ async function showDetails(id, vod_name, sourceCode) {
                 </div>
             `;
         } else {
-            modalContent.innerHTML = '<p class="text-center text-gray-400 py-8">没有找到可播放的视频</p>';
+            modalContent.innerHTML = overview + '<p class="text-center text-gray-400 py-8">没有找到可播放的视频</p>';
         }
+        modalContent.scrollTop = 0;
         
         if (modal) modal.classList.remove('hidden');
+        window.currentDetailCoverReady = resolveDetailCover(covers);
         if (typeof syncModalFavoriteButton === 'function') {
             syncModalFavoriteButton(vod_name || (videoData ? videoData.vod_name : ''), id, sourceCode);
         }
+        return parsedEpisodes.length > 0;
     } catch (error) {
+        if (requestId !== detailRequestId) return false;
         console.error('获取详情错误:', error);
-        let errorMsg = '获取详情失败，请稍后重试';
-        if (error && error.message && error.message.toLowerCase().includes('json')) {
-            errorMsg = '获取详情失败：返回的数据格式不是有效的JSON。';
-        } else if (error && error.message) {
-            errorMsg = `获取详情失败：${error.message}`;
-        }
+        if (options.silent) return false;
+        const errorMsg = '获取详情失败，请稍后重试';
         if (typeof showToast === 'function') showToast(errorMsg, 'error'); else console.error(errorMsg);
     } finally {
-        if (typeof hideLoading === 'function') hideLoading(); else console.log("Details loading complete."); // Assuming hideLoading is global
+        if (requestId === detailRequestId && typeof hideLoading === 'function') hideLoading();
     }
 }
 
-function escapeEpisodeText(text) {
-    return String(text || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-}
-
-function getEpisodeLabel(episodeData, realIndex) {
-    const name = episodeData && episodeData.name ? String(episodeData.name).trim() : '';
-    return name || `第${realIndex + 1}集`;
-}
+document.addEventListener('click', function (event) {
+    const synopsis = event.target.closest && event.target.closest('[data-detail-synopsis]');
+    if (synopsis) synopsis.classList.toggle('is-open');
+});
 
 // 辅助函数用于渲染剧集按钮
 function renderEpisodes(vodName, sourceCode, parsedEpisodesArray) {
@@ -191,7 +243,7 @@ function renderEpisodes(vodName, sourceCode, parsedEpisodesArray) {
         }
 
         const displayEpisodeText = getEpisodeLabel(episodeData, realIndex);
-        const tooltipText = escapeEpisodeText(displayEpisodeText);
+        const tooltipText = escapeHtml(displayEpisodeText);
         
         return `
             <button id="episode-${realIndex}" type="button"
@@ -200,7 +252,7 @@ function renderEpisodes(vodName, sourceCode, parsedEpisodesArray) {
                     data-vod-name="${escapeHtml(vodName || '')}"
                     data-source-code="${escapeHtml(sourceCode || '')}"
                     data-episode-index="${realIndex}"
-                    class="px-4 py-2 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors text-center episode-btn truncate" title="${tooltipText}">
+                    class="px-4 py-2 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors text-center episode-btn truncate${realIndex === window.currentDetailWatchedIndex ? ' is-watched' : ''}" title="${tooltipText}">
                 ${tooltipText}
             </button>
         `;
@@ -221,21 +273,10 @@ function copyLinks() {
 
 // 切换排序状态的函数
 function toggleEpisodeOrder(sourceCode) {
-    episodesReversed = !episodesReversed; // episodesReversed from app_globals.js
+    episodesReversed = !episodesReversed;
+    localStorage.setItem('episodesReversed', episodesReversed);
     const episodesGrid = document.getElementById('episodesGrid');
     if (episodesGrid) {
-        // currentVideoTitle from app_globals.js
-        // We need the parsedEpisodes array again to re-render.
-        // This implies showDetails should probably store parsedEpisodes temporarily if not re-fetching.
-        // For now, assuming currentEpisodes (which are just URLs) can be mapped back to names if needed,
-        // or that renderEpisodes can work with just URLs if names are not critical for re-render.
-        // A better approach would be to pass the full parsedEpisodes array to toggleEpisodeOrder or store it.
-        // Let's assume currentEpisodes (URLs) and currentVideoTitle are sufficient for a simplified re-render for now.
-        // To properly re-render with names, we'd need the original parsedEpisodes.
-        // This is a limitation of the current split.
-        // A quick fix: re-parse from currentEpisodes if names are needed, or simplify renderEpisodes.
-        // For now, it will re-render using currentEpisodes (URLs) and generate "第X集" as names.
-        
         const episodesForRender = currentParsedEpisodes.length > 0
             ? currentParsedEpisodes
             : currentEpisodes.map((url, index) => ({ name: `第${index + 1}集`, url: url, index: index }));

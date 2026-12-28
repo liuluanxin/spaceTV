@@ -9,7 +9,7 @@ function isLikelyTauriEnvironment() {
         // console.log('[EnvCheck] window.location.hostname:', window.location.hostname);
         // console.log('[EnvCheck] navigator.userAgent:', navigator.userAgent);
 
-        if (!!window.__TAURI_IPC__ || !!window.__TAURI_METADATA__ || !!window.__TAURI__) return true;
+        if (!!window.__TAURI_INTERNALS__ || !!window.__TAURI_IPC__ || !!window.__TAURI_METADATA__ || !!window.__TAURI__) return true;
         if (window.location.protocol === 'tauri:') return true;
         if (window.location.hostname === 'tauri.localhost') return true; 
         if (navigator.userAgent.includes("Tauri")) return true;

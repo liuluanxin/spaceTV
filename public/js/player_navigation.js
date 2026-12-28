@@ -1,43 +1,30 @@
 // 更新播放视频函数，修改为在新标签页中打开播放页面，并保存到历史记录
 function playVideo(url, vod_name, sourceCode, episodeIndex = 0) {
-    // 密码保护校验
-    if (window.isPasswordProtected && window.isPasswordVerified) { // Assuming these are globally available
-        if (window.isPasswordProtected() && !window.isPasswordVerified()) {
-            if (typeof showPasswordModal === 'function') showPasswordModal(); else console.error("showPasswordModal not defined");
-            return;
-        }
-    }
     if (!url || (typeof isSafeHttpUrl === 'function' && !isSafeHttpUrl(url))) {
         if (typeof showToast === 'function') showToast('无效的视频链接', 'error'); else console.warn('showToast not defined');
         return;
     }
     
-    let sourceName = '';
-    const modalTitleEl = document.getElementById('modalTitle'); // Corrected from modalTitle
-    if (modalTitleEl) {
-        const sourceSpan = modalTitleEl.querySelector('span.text-gray-400');
-        if (sourceSpan) {
-            const sourceText = sourceSpan.textContent;
-            const match = sourceText.match(/\(([^)]+)\)/);
-            if (match && match[1]) {
-                sourceName = match[1].trim();
-            }
-        }
-    }
-    
+    const sourceName = typeof getDetailSourceName === 'function' ? getDetailSourceName(sourceCode) : '';
+    const episodeNames = typeof currentParsedEpisodes !== 'undefined' && currentParsedEpisodes.length === currentEpisodes.length
+        ? currentParsedEpisodes.map(ep => ep.name || '')
+        : [];
+    const sources = (window.currentDetailSources || []).filter(item => item && item.vod_id && item.source_code).map(item => ({
+        vodId: String(item.vod_id), sourceCode: item.source_code, sourceName: item.source_name || ''
+    }));
+
     // currentVideoTitle, currentEpisodeIndex, currentEpisodes, episodesReversed from app_globals.js
     const currentVideoTitleForStorage = vod_name || currentVideoTitle;
     localStorage.setItem('currentVideoTitle', currentVideoTitleForStorage);
     localStorage.setItem('currentEpisodeIndex', episodeIndex);
     localStorage.setItem('currentEpisodes', JSON.stringify(currentEpisodes)); // Store the global currentEpisodes
     localStorage.setItem('episodesReversed', episodesReversed);
+    localStorage.setItem('currentEpisodeNames', JSON.stringify(episodeNames));
+    localStorage.setItem('currentSources', JSON.stringify(sources));
 
     const modal = document.getElementById('modal');
     if (modal) {
-        modal.classList.add('hidden'); 
-        console.log('[AppPlayVideo] Detail modal hidden.');
-    } else {
-        console.warn('[AppPlayVideo] Detail modal element not found to hide.');
+        modal.classList.add('hidden');
     }
     
     const videoTitleForHistory = vod_name || currentVideoTitle;
@@ -51,9 +38,14 @@ function playVideo(url, vod_name, sourceCode, episodeIndex = 0) {
         sourceCode: sourceCode,
         timestamp: Date.now(),
         directVideoUrl: url,
-        episodes: currentEpisodes && currentEpisodes.length > 0 ? [...currentEpisodes] : [] // Use global currentEpisodes
+        episodes: currentEpisodes && currentEpisodes.length > 0 ? [...currentEpisodes] : [], // Use global currentEpisodes
+        episodeNames,
+        cover: (window.currentDetailInfo && window.currentDetailInfo.cover) || ''
     };
     
+    // 必须在写入历史记录之前读取，否则原记录的集数会被覆盖
+    const resumePosition = getHistoryResumePosition(videoInfo);
+
     // addToViewingHistory is assumed to be global or in another module (e.g., history.js)
     if (typeof addToViewingHistory === 'function') {
         addToViewingHistory(videoInfo);
@@ -61,33 +53,27 @@ function playVideo(url, vod_name, sourceCode, episodeIndex = 0) {
         console.warn("addToViewingHistory function not found.");
     }
     
-    const playerUrl = `player.html?url=${encodeURIComponent(url)}&title=${encodeURIComponent(videoTitleForHistory)}&index=${episodeIndex}&source=${encodeURIComponent(sourceName)}&source_code=${encodeURIComponent(sourceCode)}&id=${encodeURIComponent(vodId)}`;
+    const positionParam = resumePosition > 10 ? `&position=${Math.floor(resumePosition)}` : '';
+    const playerUrl = `player.html?url=${encodeURIComponent(url)}&title=${encodeURIComponent(videoTitleForHistory)}&index=${episodeIndex}${positionParam}&source=${encodeURIComponent(sourceName)}&source_code=${encodeURIComponent(sourceCode)}&id=${encodeURIComponent(vodId)}`;
     showVideoPlayer(playerUrl);
+}
+
+// 读取同一部视频同一集的历史播放进度
+function getHistoryResumePosition(videoInfo) {
+    if (typeof getViewingHistory !== 'function' || typeof findHistoryItemIndex !== 'function') return 0;
+    const history = getViewingHistory();
+    const index = findHistoryItemIndex(history, videoInfo);
+    if (index === -1) return 0;
+    const item = history[index];
+    if (Number(item.episodeIndex || 0) !== Number(videoInfo.episodeIndex || 0)) return 0;
+    const position = Number(item.playbackPosition) || 0;
+    const duration = Number(item.duration) || 0;
+    if (position <= 10 || (duration > 0 && position >= duration * 0.95)) return 0;
+    return position;
 }
 
 // 弹出播放器页面 (修改为标准页面导航)
 function showVideoPlayer(url) {
-    console.log('[AppNavigation] Navigating to player URL:', url);
     if (typeof savePageStateBeforePlayer === 'function') savePageStateBeforePlayer();
     window.location.href = url;
-}
-
-// 播放上一集
-function playPreviousEpisode(sourceCode) {
-    // currentEpisodeIndex, currentEpisodes, currentVideoTitle from app_globals.js
-    if (currentEpisodeIndex > 0) {
-        const prevIndex = currentEpisodeIndex - 1;
-        const prevUrl = currentEpisodes[prevIndex];
-        playVideo(prevUrl, currentVideoTitle, sourceCode, prevIndex);
-    }
-}
-
-// 播放下一集
-function playNextEpisode(sourceCode) {
-    // currentEpisodeIndex, currentEpisodes, currentVideoTitle from app_globals.js
-    if (currentEpisodeIndex < currentEpisodes.length - 1) {
-        const nextIndex = currentEpisodeIndex + 1;
-        const nextUrl = currentEpisodes[nextIndex];
-        playVideo(nextUrl, currentVideoTitle, sourceCode, nextIndex);
-    }
 }

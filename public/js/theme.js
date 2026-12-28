@@ -29,8 +29,24 @@
             meta.setAttribute('name', 'theme-color');
             document.head.appendChild(meta);
         }
-        meta.setAttribute('content', theme === 'light' ? '#f6f4f1' : '#0b0b0d');
+        meta.setAttribute('content', theme === 'light' ? '#f2f2f4' : '#121214');
+        if (window.SpaceTVNative) window.SpaceTVNative.setLightTheme(theme === 'light');
     }
+
+    function openExternalUrl(url) {
+        if (!/^https?:\/\//i.test(url || '')) return;
+        if (window.SpaceTVNative && window.SpaceTVNative.openExternal(url)) return;
+        window.open(url, '_blank', 'noopener');
+    }
+
+    document.addEventListener('click', function (event) {
+        const link = event.target.closest && event.target.closest('a[target="_blank"]');
+        if (!link || !window.SpaceTVNative || !/^https?:/i.test(link.href)) return;
+        event.preventDefault();
+        openExternalUrl(link.href);
+    });
+
+    window.openExternalUrl = openExternalUrl;
 
     function updateThemeControls() {
         const mode = getThemeMode();

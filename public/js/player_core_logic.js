@@ -1,25 +1,4 @@
-// Player Core Logic & Initialization
-
-// Assumes all global variables from player_vars.js are accessible
-// Assumes UI helper functions from player_ui_helpers.js are accessible
-// Assumes utility functions from player_utils.js are accessible
-// Assumes DPlayer handler initPlayer from player_dplayer_handler.js is accessible
-// Assumes isPasswordVerified from password.js is accessible
-
-document.addEventListener('DOMContentLoaded', function() {
-    if (!isPasswordVerified()) {
-        const loadingElement = document.getElementById('loading');
-        if (loadingElement) loadingElement.style.display = 'none';
-        return;
-    }
-    initializePageContent();
-});
-
-document.addEventListener('passwordVerified', () => {
-    const loadingElement = document.getElementById('loading');
-    if (loadingElement) loadingElement.style.display = 'block'; // Or 'flex' if that's the intended display type
-    initializePageContent();
-});
+document.addEventListener('DOMContentLoaded', initializePageContent);
 
 function initializePageContent() {
     const urlParams = new URLSearchParams(window.location.search);
@@ -63,6 +42,9 @@ function initializePageContent() {
     
     adFilteringEnabled = localStorage.getItem(PLAYER_CONFIG.adFilteringStorage) !== 'false';
     
+    const retryBtn = document.getElementById('retryPlaybackBtn');
+    if (retryBtn) retryBtn.addEventListener('click', retryPlayback);
+
     if (autoplayToggleElement) {
         autoplayToggleElement.addEventListener('change', function(e) {
             autoplayEnabled = e.target.checked;
@@ -80,6 +62,8 @@ function initializePageContent() {
         }
         currentEpisodeIndex = index;
         episodesReversed = localStorage.getItem('episodesReversed') === 'true';
+        const names = JSON.parse(localStorage.getItem('currentEpisodeNames') || '[]');
+        currentEpisodeNames = Array.isArray(names) && names.length === currentEpisodes.length ? names : [];
     } catch (e) {
         console.error('获取集数信息失败:', e);
         currentEpisodes = []; currentEpisodeIndex = 0; episodesReversed = false;
@@ -88,6 +72,9 @@ function initializePageContent() {
     document.title = currentVideoTitle + ' - 宇宙播放器';
     const videoTitleElement = document.getElementById('videoTitle');
     if (videoTitleElement) videoTitleElement.textContent = currentVideoTitle;
+    if (typeof syncModalFavoriteButton === 'function') {
+        syncModalFavoriteButton(currentVideoTitle, urlParams.get('id') || urlParams.get('vod_id') || '', sourceCode || '');
+    }
 
     if (videoUrl) {
         if(typeof initPlayer === 'function') initPlayer(videoUrl, sourceCode);
@@ -101,33 +88,32 @@ function initializePageContent() {
     if(typeof updateOrderButton === 'function') updateOrderButton();
     if(typeof updateIntroSkipUi === 'function') updateIntroSkipUi();
     
-    setTimeout(() => { if(typeof setupProgressBarSeek === 'function') setupProgressBarSeek(); }, 1000);
-    document.addEventListener('keydown', handleKeyboardShortcuts); // Assumes handleKeyboardShortcuts is in player_utils.js
-    window.addEventListener('beforeunload', saveCurrentProgress); // Assumes saveCurrentProgress is in player_utils.js
-    
+    document.addEventListener('keydown', handleKeyboardShortcuts);
+    window.addEventListener('beforeunload', saveCurrentProgress);
+    window.addEventListener('pagehide', saveCurrentProgress);
     document.addEventListener('visibilitychange', function() {
-        if (document.visibilityState === 'hidden') {
-            if(typeof saveCurrentProgress === 'function') saveCurrentProgress();
-        }
+        if (document.visibilityState === 'hidden') saveCurrentProgress();
     });
-
-    const waitForVideo = setInterval(() => {
-        if (dp && dp.video) { // dp from player_vars.js
-            dp.video.addEventListener('pause', () => {if(typeof saveCurrentProgress === 'function') saveCurrentProgress()});
-            let lastSave = 0;
-            dp.video.addEventListener('timeupdate', function() {
-                const now = Date.now();
-                if (now - lastSave > 5000) { 
-                    if(typeof saveCurrentProgress === 'function') saveCurrentProgress(); 
-                    lastSave = now; 
-                }
-            });
-            clearInterval(waitForVideo);
-        }
-    }, 200);
+    initPlayerSources();
 }
 
-function playEpisode(index) {
+function getResumePosition() {
+    const live = dp && dp.video ? dp.video.currentTime : 0;
+    if (live > 1) return live;
+    const fromUrl = parseInt(new URLSearchParams(window.location.search).get('position') || '0');
+    if (fromUrl > 0) return fromUrl;
+    try {
+        const saved = JSON.parse(localStorage.getItem('videoProgress_' + getVideoId()) || 'null');
+        return saved ? Number(saved.position) || 0 : 0;
+    } catch (e) { return 0; }
+}
+
+function retryPlayback() {
+    if (currentEpisodes.length > currentEpisodeIndex) playEpisode(currentEpisodeIndex, getResumePosition());
+    else window.location.reload();
+}
+
+function playEpisode(index, resumeAt = 0) {
     // Assumes currentEpisodes, dp, videoHasEnded, progressSaveInterval, currentVideoUrl, currentEpisodeIndex are global
     // Assumes saveCurrentProgress, showError, showToast, initPlayer, updateEpisodeInfo, updateButtonStates, renderEpisodes, saveToHistory are global or imported
     if (index < 0 || index >= currentEpisodes.length) {
@@ -135,7 +121,7 @@ function playEpisode(index) {
         if(typeof showToast === 'function') showToast(`无效的剧集索引: ${index + 1}，当前剧集总数: ${currentEpisodes.length}`);
         return;
     }
-    if (dp && dp.video && !dp.video.paused && !videoHasEnded) saveCurrentProgress();
+    if (dp && dp.video && !videoHasEnded) saveCurrentProgress();
     if (progressSaveInterval) { clearInterval(progressSaveInterval); progressSaveInterval = null; }
     
     document.getElementById('error').style.display = 'none';
@@ -154,11 +140,14 @@ function playEpisode(index) {
     
     const newUrl = new URL(window.location.href);
     newUrl.searchParams.set('index', index); newUrl.searchParams.set('url', urlToPlay);
+    if (resumeAt > 10) newUrl.searchParams.set('position', Math.floor(resumeAt));
+    else newUrl.searchParams.delete('position');
     if (sourceName) newUrl.searchParams.set('source', sourceName);
     if (currentSourceCode) newUrl.searchParams.set('source_code', currentSourceCode);
     const referrerParam = currentUrlParams.searchParams.get('referrer'); 
     if (referrerParam) newUrl.searchParams.set('referrer', referrerParam);
-    window.history.replaceState({}, '', newUrl);
+    window.history.replaceState(window.history.state, '', newUrl);
+    window.playerPageUrl = window.location.href;
 
     if (dp && typeof dp.destroy === 'function') { dp.destroy(); dp = null; }
     if (currentHls && typeof currentHls.destroy === 'function') { currentHls.destroy(); currentHls = null; }
@@ -170,7 +159,8 @@ function playEpisode(index) {
     if(typeof renderEpisodes === 'function') renderEpisodes();
     if(typeof updateIntroSkipUi === 'function') updateIntroSkipUi();
     userClickedPosition = null; // from player_vars.js
-    setTimeout(() => { if(typeof saveToHistory === 'function') saveToHistory(); }, 3000);
+    const savingPlayer = dp;
+    setTimeout(() => { if(dp === savingPlayer && typeof saveToHistory === 'function') saveToHistory(); }, 3000);
 }
 
 function playPreviousEpisode() {
