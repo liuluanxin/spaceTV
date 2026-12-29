@@ -156,6 +156,7 @@ function initPlayer(videoUrl, sourceCode) {
         const savedPosition = parseInt(urlParams.get('position') || '0');
         let resumedPlayback = false;
         if (savedPosition > 10 && dp && dp.video && dp.video.duration > 0 && savedPosition < dp.video.duration - 2) {
+            noteProgrammaticSeek(savedPosition);
             dp.seek(savedPosition); 
             resumedPlayback = true;
             if(typeof showPositionRestoreHint === 'function') showPositionRestoreHint(savedPosition);
@@ -166,6 +167,7 @@ function initPlayer(videoUrl, sourceCode) {
                 if (progressStr && dp && dp.video && dp.video.duration > 0) {
                     const progress = JSON.parse(progressStr);
                     if (progress && typeof progress.position === 'number' && progress.position > 10 && progress.position < dp.video.duration * 0.95) {
+                        noteProgrammaticSeek(progress.position);
                         dp.seek(progress.position); 
                         resumedPlayback = true;
                         if(typeof showPositionRestoreHint === 'function') showPositionRestoreHint(progress.position);

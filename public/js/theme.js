@@ -29,7 +29,7 @@
             meta.setAttribute('name', 'theme-color');
             document.head.appendChild(meta);
         }
-        meta.setAttribute('content', theme === 'light' ? '#f2f2f4' : '#121214');
+        meta.setAttribute('content', theme === 'light' ? '#efeae3' : '#121214');
         if (window.SpaceTVNative) window.SpaceTVNative.setLightTheme(theme === 'light');
     }
 

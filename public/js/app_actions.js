@@ -71,6 +71,10 @@
             callGlobal('navigateToTab', [previous]);
             return true;
         }
+        if (action === 'selectEpisodeRange') {
+            callGlobal('selectEpisodeRange', [Number(actionEl.getAttribute('data-start') || 1)]);
+            return true;
+        }
         if (action === 'playEpisode') {
             callGlobal('playEpisode', [Number(actionEl.getAttribute('data-index') || 0)]);
             return true;

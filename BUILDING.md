@@ -22,6 +22,11 @@ npx tauri dev
 ```
 此命令会启动应用，并支持热重载。
 
+前端文件位于 `public/`。修改了 Tailwind 类名后，先重新生成样式：
+```bash
+npm run build:css
+```
+
 ## 3. 打包桌面应用
 
 ### macOS
@@ -44,9 +49,9 @@ npx tauri build --target x86_64-pc-windows-msvc
 ```bash
 npx tauri build
 ```
-(在 Windows 环境下，默认会构建 .exe 安装包和 .msi 文件)
+(在 Windows 环境下，默认会构建 NSIS 的 .exe 安装包)
 
-生成的应用包通常位于 Tauri 构建输出目录下的 `release/bundle/msi/` 和 `release/bundle/nsis/` 子目录中。
+生成的应用包通常位于 Tauri 构建输出目录下的 `release/bundle/nsis/` 子目录中。
 
 #### 在 macOS 上为 Windows (GNU 目标) 构建
 
@@ -105,7 +110,7 @@ npx tauri build
 ```bash
 npx tauri android init  # 如果是首次为 Android 初始化项目
 npx tauri android dev   # 在连接的设备或模拟器上以开发模式运行
-npx tauri android build # 打包 Android 应用 (APK 和 AAB)
+npx tauri android build --apk --target aarch64 # 打包 Android 应用 (APK)
 ```
 生成的应用包位于 Tauri Android 项目的生成目录中 (通常在 `src-tauri/gen/android/` 下的相关构建输出路径，例如 `app/build/outputs/apk/` 目录内)。
 
@@ -123,8 +128,8 @@ gradlew.bat assembleArm64Release -x rustBuildArm64Release
 Tauri 的 Android 构建过程默认会进行优化以减小应用尺寸，例如使用 R8进行代码缩减和混淆。
 为进一步减小尺寸，可以考虑：
 - **资源优化**: 确保图片等资源已压缩。
-- **ABI拆分**: 如果不需要支持所有CPU架构的单个通用APK，可以在 `src-tauri/tauri.conf.json` 中配置 `tauri > bundle > android > abi` 来为特定架构构建APK，从而减小每个APK的大小。例如，只构建 `arm64-v8a` 和 `x86_64`。
-- **ProGuard/R8 配置**: 更高级的优化可以通过自定义 `src-tauri/gen/android/app/build.gradle` 中的 ProGuard/R8 规则来实现，但这需要对 Android 构建系统有深入了解。
+- **ABI拆分**: 使用 `npx tauri android build --apk --split-per-abi --target aarch64` 为指定架构单独构建 APK，从而减小安装包大小。
+- **ProGuard/R8 配置**: 更高级的优化可以通过自定义 `src-tauri/gen/android/app/proguard-rules.pro` 中的 ProGuard/R8 规则来实现，但这需要对 Android 构建系统有深入了解。
 
 #### 签名 Android 应用
 在将应用发布到应用商店之前，需要对其进行签名。以下是使用 `apksigner` 工具进行签名的示例命令。请确保已安装 Android SDK Build Tools。
@@ -140,13 +145,13 @@ Tauri 的 Android 构建过程默认会进行优化以减小应用尺寸，例�
 # UNSIGNED_APK_PATH: 未签名的APK文件路径, 例如在 Tauri Android 项目生成目录下的 app/build/outputs/apk/.../app-universal-release-unsigned.apk
 # SIGNED_APK_PATH: 签名后的APK输出路径, 例如 /path/to/your/signed-app.apk
 
-$APKSIGNER_PATH sign \\
-  --verbose \\
-  --ks $KEYSTORE_PATH \\
-  --ks-key-alias $KEY_ALIAS \\
-  --ks-pass pass:$STORE_PASSWORD \\
-  --key-pass pass:$KEY_PASSWORD \\
-  --out $SIGNED_APK_PATH \\
+$APKSIGNER_PATH sign \
+  --verbose \
+  --ks $KEYSTORE_PATH \
+  --ks-key-alias $KEY_ALIAS \
+  --ks-pass pass:$STORE_PASSWORD \
+  --key-pass pass:$KEY_PASSWORD \
+  --out $SIGNED_APK_PATH \
   $UNSIGNED_APK_PATH
 ```
 **注意**: 强烈建议将密钥库文件和密码等敏感信息存储在安全的地方，并不要直接硬编码到脚本或版本控制中。可以考虑使用环境变量或安全的密钥管理工具。
@@ -161,5 +166,5 @@ npx tauri ios build    # 打包 iOS 应用 (.app)
 生成的应用包通常通过 Xcode 进行归档和分发。
 
 **注意:**
-- 移动端打包可能需要额外的配置和特定平台的工具链。请务必参考最新的 [Tauri 移动端文档](https://tauri.app/v1/guides/distribution/mobile/)。
+- 移动端打包可能需要额外的配置和特定平台的工具链。请务必参考最新的 [Tauri 移动端文档](https://v2.tauri.app/distribute/)。
 - 上述命令应在项目根目录下执行。

@@ -21,6 +21,7 @@ function playVideo(url, vod_name, sourceCode, episodeIndex = 0) {
     localStorage.setItem('episodesReversed', episodesReversed);
     localStorage.setItem('currentEpisodeNames', JSON.stringify(episodeNames));
     localStorage.setItem('currentSources', JSON.stringify(sources));
+    sessionStorage.removeItem('playerFromHistory');
 
     const modal = document.getElementById('modal');
     if (modal) {

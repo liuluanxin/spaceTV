@@ -136,7 +136,10 @@ function mergeHistoryItems(primary, secondary) {
     merged.duration = Number(primary && primary.duration) || Number(secondary && secondary.duration) || undefined;
     const primaryEpisodes = primary && Array.isArray(primary.episodes) ? primary.episodes : [];
     const secondaryEpisodes = secondary && Array.isArray(secondary.episodes) ? secondary.episodes : [];
-    merged.episodes = primaryEpisodes.length >= secondaryEpisodes.length ? primaryEpisodes.slice() : secondaryEpisodes.slice();
+    const episodeOwner = primaryEpisodes.length >= secondaryEpisodes.length ? primary : secondary;
+    merged.episodes = (episodeOwner && Array.isArray(episodeOwner.episodes) ? episodeOwner.episodes : []).slice();
+    if (episodeOwner && Array.isArray(episodeOwner.episodeNames)) merged.episodeNames = episodeOwner.episodeNames.slice();
+    else delete merged.episodeNames;
     merged.historyKey = getHistoryItemKey(merged);
     return merged;
 }
@@ -373,42 +376,6 @@ function bindDelegatedClicks() {
     });
 }
 
-function setupDesktopWindowControls() {
-    const isTauri = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    if (!isTauri || isMobile) return;
-
-    let bar = document.getElementById('desktopWindowControls');
-    if (!bar) {
-        bar = document.createElement('div');
-        bar.id = 'desktopWindowControls';
-        bar.className = 'window-controls';
-        bar.innerHTML = `
-            <button type="button" class="window-control-btn" data-window-action="minimize" title="最小化">—</button>
-            <button type="button" class="window-control-btn" data-window-action="toggleMaximize" title="最大化">□</button>
-            <button type="button" class="window-control-btn" id="close-btn" data-window-action="close" title="关闭">×</button>
-        `;
-        document.body.appendChild(bar);
-    }
-    bar.style.display = 'flex';
-
-    bar.addEventListener('click', async function(event) {
-        const button = event.target.closest('[data-window-action]');
-        if (!button) return;
-        const action = button.dataset.windowAction;
-        const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
-        if (!invoke) return;
-        try {
-            if (action === 'minimize') await invoke('plugin:window|minimize');
-            if (action === 'toggleMaximize') await invoke('plugin:window|toggle_maximize');
-            if (action === 'close') await invoke('plugin:window|close');
-        } catch (error) {
-            console.warn('窗口控制失败:', error);
-        }
-    });
-}
-
 document.addEventListener('DOMContentLoaded', function() {
     bindDelegatedClicks();
-    setupDesktopWindowControls();
 });

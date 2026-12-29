@@ -45,6 +45,7 @@ function initAPICheckboxes() {
         });
     });
     container.appendChild(normaldiv);
+    renderCustomApiCheckboxes();
 
     // 初始检查成人内容状态
     checkAdultAPIsSelected();
@@ -88,7 +89,44 @@ function checkAdultAPIsSelected() {
 }
 
 // 渲染自定义API列表
+// 在数据源设置里同步显示自定义片源，批量选择时一起生效
+function renderCustomApiCheckboxes() {
+    const container = document.getElementById('apiCheckboxes');
+    const normalOnly = document.getElementById('selectNormalApis');
+    if (normalOnly) normalOnly.classList.toggle('hidden', !customAPIs.some(api => api.isAdult));
+    if (!container) return;
+    const old = document.getElementById('customdiv');
+    if (old) old.remove();
+    if (!customAPIs.length) return;
+    const group = document.createElement('div');
+    group.id = 'customdiv';
+    group.className = 'grid grid-cols-2 gap-2 mt-2';
+    group.innerHTML = '<div class="api-group-title">自定义资源</div>' + customAPIs.map((api, index) => `
+        <div class="flex items-center">
+            <input type="checkbox" id="api_custom_${index}"
+                   class="form-checkbox h-3 w-3 text-blue-600 bg-[#222] border border-[#333] ${api.isAdult ? 'api-adult' : ''}"
+                   ${selectedAPIs.includes('custom_' + index) ? 'checked' : ''}
+                   data-api="custom_${index}">
+            <label for="api_custom_${index}" class="ml-1 text-xs ${api.isAdult ? 'text-pink-400' : 'text-gray-400'} truncate">${escapeHtml(api.name)}${api.isAdult ? ' (18+)' : ''}</label>
+        </div>`).join('');
+    group.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
+        syncCustomApiCheckbox(input.dataset.api, input.checked);
+        updateSelectedAPIs();
+        checkAdultAPIsSelected();
+    }));
+    container.appendChild(group);
+}
+
+function syncCustomApiCheckbox(code, checked) {
+    const index = String(code).replace('custom_', '');
+    ['api_custom_' + index, 'custom_api_' + index].forEach(id => {
+        const input = document.getElementById(id);
+        if (input) input.checked = checked;
+    });
+}
+
 function renderCustomAPIsList() {
+    renderCustomApiCheckboxes();
     const container = document.getElementById('customApisList');
     if (!container) return;
     
@@ -125,6 +163,7 @@ function renderCustomAPIsList() {
         `;
         container.appendChild(apiItem);
         apiItem.querySelector('input').addEventListener('change', function() {
+            syncCustomApiCheckbox('custom_' + index, this.checked);
             updateSelectedAPIs();
             checkAdultAPIsSelected();
         });
@@ -214,13 +253,8 @@ function restoreAddCustomApiButtons() {
 
 // 更新选中的API列表
 function updateSelectedAPIs() {
-    const builtInApiCheckboxes = document.querySelectorAll('#apiCheckboxes input:checked');
-    const builtInApis = Array.from(builtInApiCheckboxes).map(input => input.dataset.api);
-    
-    const customApiCheckboxes = document.querySelectorAll('#customApisList input:checked');
-    const customApiIndices = Array.from(customApiCheckboxes).map(input => 'custom_' + input.dataset.customIndex);
-    
-    selectedAPIs = [...builtInApis, ...customApiIndices]; // selectedAPIs from app_globals.js
+    const checkboxes = document.querySelectorAll('#apiCheckboxes input:checked');
+    selectedAPIs = Array.from(checkboxes).map(input => input.dataset.api); // selectedAPIs from app_globals.js
     localStorage.setItem('selectedAPIs', JSON.stringify(selectedAPIs));
     updateSelectedApiCount();
 }
@@ -242,6 +276,7 @@ function selectAllAPIs(selectAll = true, excludeAdult = false) {
         } else {
             checkbox.checked = selectAll;
         }
+        if (checkbox.dataset.api.startsWith('custom_')) syncCustomApiCheckbox(checkbox.dataset.api, checkbox.checked);
     });
     updateSelectedAPIs();
     checkAdultAPIsSelected();

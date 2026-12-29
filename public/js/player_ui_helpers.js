@@ -31,19 +31,30 @@ function showError(message) {
     document.getElementById('error-message').textContent = message;
 }
 
+const EPISODE_RANGE_SIZE = 20;
+let episodeRangeStart = 0;
+
+function episodeRangeStartFor(index) {
+    const safeIndex = Math.max(0, index || 0);
+    return Math.floor(safeIndex / EPISODE_RANGE_SIZE) * EPISODE_RANGE_SIZE + 1;
+}
+
 function updateEpisodeInfo() {
-    if (currentEpisodes.length > 0) { // Assumes currentEpisodes is globally available (e.g. from player_vars.js)
-        document.getElementById('episodeInfo').textContent = `第 ${currentEpisodeIndex + 1}/${currentEpisodes.length} 集`;
+    const info = document.getElementById('episodeInfo');
+    if (!info) return;
+    if (currentEpisodes.length > 0) {
+        info.textContent = `第 ${currentEpisodeIndex + 1} / ${currentEpisodes.length} 集`;
     } else {
-        document.getElementById('episodeInfo').textContent = '无集数信息';
+        info.textContent = '无集数信息';
     }
 }
 
 function updateButtonStates() {
     const prevButton = document.getElementById('prevButton');
     const nextButton = document.getElementById('nextButton');
-    
-    if (currentEpisodeIndex > 0) { // Assumes currentEpisodeIndex is globally available
+    if (!prevButton || !nextButton) return;
+
+    if (currentEpisodeIndex > 0) {
         prevButton.classList.remove('bg-gray-700', 'cursor-not-allowed');
         prevButton.classList.add('bg-[#222]', 'hover:bg-[#333]');
         prevButton.removeAttribute('disabled');
@@ -52,8 +63,8 @@ function updateButtonStates() {
         prevButton.classList.remove('bg-[#222]', 'hover:bg-[#333]');
         prevButton.setAttribute('disabled', '');
     }
-    
-    if (currentEpisodeIndex < currentEpisodes.length - 1) { // Assumes currentEpisodes is globally available
+
+    if (currentEpisodeIndex < currentEpisodes.length - 1) {
         nextButton.classList.remove('bg-gray-700', 'cursor-not-allowed');
         nextButton.classList.add('bg-[#222]', 'hover:bg-[#333]');
         nextButton.removeAttribute('disabled');
@@ -64,30 +75,62 @@ function updateButtonStates() {
     }
 }
 
-function renderEpisodes() {
-    // Assumes currentEpisodes, episodesReversed, currentEpisodeIndex are globally available (e.g. from player_vars.js)
-    // Assumes playEpisode is globally available (e.g. from player_core_logic.js)
-    const episodesList = document.getElementById('episodesList');
-    if (!episodesList) return;
-    
-    if (!currentEpisodes || currentEpisodes.length === 0) {
-        episodesList.innerHTML = '<div class="col-span-full text-center text-gray-400 py-8">没有可用的集数</div>';
+function selectEpisodeRange(start) {
+    const nextStart = Number(start) || 1;
+    episodeRangeStart = nextStart;
+    renderEpisodes(false);
+}
+
+function renderEpisodeRanges(total) {
+    const ranges = document.getElementById('episodeRanges');
+    if (!ranges) return;
+    if (total <= EPISODE_RANGE_SIZE) {
+        ranges.innerHTML = '';
+        ranges.hidden = true;
         return;
     }
-    
-    const episodesToRender = episodesReversed ? [...currentEpisodes].reverse() : currentEpisodes;
+    ranges.hidden = false;
     let html = '';
-    
-    episodesToRender.forEach((episodeUrl, indexInRenderedList) => {
-        const realIndex = episodesReversed ? currentEpisodes.length - 1 - indexInRenderedList : indexInRenderedList;
+    for (let start = 1; start <= total; start += EPISODE_RANGE_SIZE) {
+        const end = Math.min(total, start + EPISODE_RANGE_SIZE - 1);
+        const selected = start === episodeRangeStart;
+        html += `<button type="button" role="tab" data-action="selectEpisodeRange" data-start="${start}" aria-selected="${selected ? 'true' : 'false'}">${start}-${end}</button>`;
+    }
+    ranges.innerHTML = html;
+}
+
+function renderEpisodes(followCurrent) {
+    const episodesList = document.getElementById('episodesList');
+    if (!episodesList) return;
+
+    if (!currentEpisodes || currentEpisodes.length === 0) {
+        episodeRangeStart = 0;
+        renderEpisodeRanges(0);
+        episodesList.innerHTML = '<div class="player-episode-empty">没有可用的集数</div>';
+        return;
+    }
+
+    if (followCurrent !== false || !episodeRangeStart) {
+        episodeRangeStart = episodeRangeStartFor(currentEpisodeIndex);
+    }
+    const total = currentEpisodes.length;
+    const rangeStart = total <= EPISODE_RANGE_SIZE ? 1 : episodeRangeStart;
+    const rangeEnd = total <= EPISODE_RANGE_SIZE ? total : Math.min(total, rangeStart + EPISODE_RANGE_SIZE - 1);
+    renderEpisodeRanges(total);
+
+    const indexes = [];
+    for (let number = rangeStart; number <= rangeEnd; number++) indexes.push(number - 1);
+    if (episodesReversed) indexes.reverse();
+
+    let html = '';
+    indexes.forEach((realIndex) => {
         const isActive = realIndex === currentEpisodeIndex;
         const label = escapeHtml(getEpisodeLabel({ name: currentEpisodeNames[realIndex] }, realIndex));
-        
         html += `
             <button id="episode-${realIndex}" type="button"
-                    data-action="playEpisode" data-index="${realIndex}" 
-                    class="px-4 py-2 ${isActive ? 'episode-active' : '!bg-[#222] hover:!bg-[#333] hover:!shadow-none'} !border ${isActive ? '!border-blue-500' : '!border-[#333]'} rounded-lg transition-colors text-center episode-btn truncate" title="${label}">
-                ${label}
+                    data-action="playEpisode" data-index="${realIndex}"
+                    class="episode-btn${isActive ? ' episode-active' : ''}" title="${label}" aria-label="${label}">
+                ${realIndex + 1}
             </button>
         `;
     });
@@ -95,14 +138,8 @@ function renderEpisodes() {
 }
 
 function updateOrderButton() {
-    // Assumes episodesReversed is globally available
     const orderText = document.getElementById('orderText');
-    const orderIcon = document.getElementById('orderIcon');
-    
-    if (orderText && orderIcon) {
-        orderText.textContent = episodesReversed ? '正序排列' : '倒序排列';
-        orderIcon.style.transform = episodesReversed ? 'rotate(180deg)' : '';
-    }
+    if (orderText) orderText.textContent = episodesReversed ? '正序' : '倒序';
 }
 
 function showPositionRestoreHint(position) {

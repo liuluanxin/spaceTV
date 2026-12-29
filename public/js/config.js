@@ -8,7 +8,7 @@ const SITE_CONFIG = {
     url: 'https://github.com/liuluanxin/spaceTV',
     description: '免费在线视频搜索与观看平台',
     logo: './image/app-icon.png',
-    version: '1.3.4'
+    version: '1.3.5'
 };
 
 // API站点配置（unavailable 表示当前不可用，仅保留给旧记录引用）

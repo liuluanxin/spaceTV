@@ -118,8 +118,6 @@ async function showDetails(id, vod_name, sourceCode, options = {}) {
         return;
     }
     const requestId = ++detailRequestId;
-    window.currentDetailId = String(id);
-    window.currentDetailSourceCode = sourceCode || '';
     
     if (typeof showLoading === 'function') showLoading(); else console.log("Loading details..."); // Assuming showLoading is global
 
@@ -142,8 +140,6 @@ async function showDetails(id, vod_name, sourceCode, options = {}) {
                         videoData = alternative;
                         id = other.vod_id;
                         sourceCode = other.source_code;
-                        window.currentDetailId = String(id);
-                        window.currentDetailSourceCode = sourceCode;
                         break;
                     }
                 }
@@ -157,6 +153,10 @@ async function showDetails(id, vod_name, sourceCode, options = {}) {
 
         const parsedEpisodes = videoData ? parsePlayableEpisodes(videoData.vod_play_url, videoData.vod_play_from) : [];
         if (!parsedEpisodes.length && options.silent) return false;
+
+        // 详情加载成功后再记录，失败时保留当前弹窗对应的片源
+        window.currentDetailId = String(id);
+        window.currentDetailSourceCode = sourceCode || '';
 
         const sourceNameDisplay = (videoData && videoData.source_name) || getDetailSourceName(sourceCode);
         const sourceNameSpan = sourceNameDisplay ? ` <span class="text-sm font-normal text-gray-400">(${escapeHtml(sourceNameDisplay)})</span>` : '';

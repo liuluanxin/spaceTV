@@ -138,20 +138,45 @@ async function switchPlayerSource(source) {
     }
 }
 
-// 旧的观看记录没有剧集名，补取一次
-async function fillMissingEpisodeNames() {
+// 补取缺失的剧集名，并同步片源上新更新的剧集
+async function refreshPlayerEpisodes() {
     const current = getCurrentPlayerSource();
     const site = getPlayerSourceSite(current.sourceCode);
-    if (currentEpisodeNames.length || !currentEpisodes.length || !site || !current.vodId) return;
+    const fromHistory = sessionStorage.getItem('playerFromHistory') === '1';
+    sessionStorage.removeItem('playerFromHistory');
+    if (!fromHistory && currentEpisodeNames.length) return;
+    if (!currentEpisodes.length || !site || !current.vodId || isUnavailableApi(current.sourceCode)) return;
     try {
         const data = await fetchPlayerSourceJson(site.detail + API_CONFIG.detail.path + encodeURIComponent(current.vodId));
         const item = data && data.list && data.list[0];
         const episodes = item ? parsePlayableEpisodes(item.vod_play_url, item.vod_play_from) : [];
-        if (getCurrentPlayerSource().sourceCode !== current.sourceCode || episodes.length < currentEpisodes.length) return;
-        currentEpisodeNames = episodes.slice(0, currentEpisodes.length).map(ep => ep.name || '');
+        const latest = getCurrentPlayerSource();
+        if (playerSourceSwitching || latest.sourceCode !== current.sourceCode || latest.vodId !== current.vodId) return;
+        if (episodes.length < currentEpisodes.length) return;
+        const sameTitle = normalizePlayerTitle(item.vod_name) === normalizePlayerTitle(currentVideoTitle);
+        if (!sameTitle && !(episodes[currentEpisodeIndex] && episodes[currentEpisodeIndex].url === currentEpisodes[currentEpisodeIndex])) return;
+        const added = episodes.length - currentEpisodes.length;
+        if (!added && currentEpisodeNames.length) return;
+        if (added && !isHlsEpisodeUrl(episodes[0].url) && isHlsEpisodeUrl(currentEpisodes[0])) return;
+        if (added) {
+            currentEpisodes = episodes.map(ep => ep.url);
+            localStorage.setItem('currentEpisodes', JSON.stringify(currentEpisodes));
+            updateEpisodeInfo();
+            updateButtonStates();
+            updateIntroSkipUi();
+            showToast('已更新 ' + added + ' 集', 'info');
+        }
+        currentEpisodeNames = episodes.map(ep => ep.name || '');
         localStorage.setItem('currentEpisodeNames', JSON.stringify(currentEpisodeNames));
         renderEpisodes();
-    } catch (e) { /* keep numbered labels */ }
+        const history = getViewingHistory();
+        const entry = history[findHistoryItemIndex(history, { title: currentVideoTitle, vodId: current.vodId, sourceCode: current.sourceCode })];
+        if (entry && historySourceCode(entry) === current.sourceCode && historyVodId(entry) === current.vodId) {
+            entry.episodes = [...currentEpisodes];
+            entry.episodeNames = [...currentEpisodeNames];
+            localStorage.setItem('viewingHistory', JSON.stringify(history));
+        }
+    } catch (e) { /* keep the saved list */ }
 }
 
 function initPlayerSources() {
@@ -165,5 +190,5 @@ function initPlayerSources() {
         const button = event.target.closest('[data-player-source]');
         if (button) switchPlayerSource(playerSources[Number(button.dataset.playerSource)]);
     });
-    fillMissingEpisodeNames();
+    refreshPlayerEpisodes();
 }

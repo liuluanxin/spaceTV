@@ -11,6 +11,8 @@ const DEFAULT_OUTRO_SECONDS = 30;
 const MIN_OUTRO_SECONDS = 5;
 const MAX_OUTRO_SECONDS = 300;
 const MIN_DURATION_FOR_OUTRO = 300;
+// 短剧、漫剧这类短视频没有固定片头，不自动跳过
+const MIN_DURATION_FOR_INTRO = 600;
 
 let lastIntroSkipAt = 0;
 let introSkipBoundVideo = null;
@@ -18,6 +20,9 @@ let introSkipAllowedThisPlayback = false;
 let lastObservedPlaybackTime = 0;
 let introSeekFromTime = 0;
 let outroSkipTriggered = false;
+let introSkipDone = false;
+let programmaticSeekTarget = null;
+let programmaticSeekAt = 0;
 
 function introTitleKey(title) {
     return String(title || '').toLowerCase().replace(/[\s\u3000]+/g, '');
@@ -69,14 +74,20 @@ function saveIntroEnd(title, introEnd, source) {
 
 function resolveIntroEnd(title, duration) {
     const saved = loadSavedIntroEnd(title);
+    if (duration > 0 && duration < MIN_DURATION_FOR_INTRO) {
+        const marks = readJsonMap(INTRO_MARKS_KEY)[introTitleKey(title)] || {};
+        if (!saved || marks.source !== 'manual') return 0;
+    }
     const introEnd = saved || DEFAULT_INTRO_SECONDS;
-    if (duration > 0 && introEnd >= duration - 2) return 0;
+    if (duration > 0 && introEnd >= duration * 0.5) return 0;
     return introEnd;
 }
 
 function resolveOutroRemain(title, duration) {
     if (!(duration >= MIN_DURATION_FOR_OUTRO)) return 0;
-    const remain = loadSavedOutroRemain(title) || DEFAULT_OUTRO_SECONDS;
+    const saved = loadSavedOutroRemain(title);
+    if (!saved && duration < MIN_DURATION_FOR_INTRO) return 0;
+    const remain = saved || DEFAULT_OUTRO_SECONDS;
     if (remain >= duration * 0.4) return 0;
     return remain;
 }
@@ -116,9 +127,12 @@ function formatIntroTime(seconds) {
 
 function buildIntroSkipHint() {
     if (!isIntroOutroSkipEnabled()) return '已关闭自动跳过片头片尾';
-    if (!introSkipAllowedThisPlayback) return '第一集不跳过，之后会自动跳过片头和片尾';
-
     const duration = dp && dp.video ? Number(dp.video.duration) || 0 : 0;
+    if (duration > 0 && duration < MIN_DURATION_FOR_INTRO && !resolveIntroEnd(currentVideoTitle, duration) && !resolveOutroRemain(currentVideoTitle, duration)) {
+        return '单集较短，不自动跳过；需要时可校正片头片尾';
+    }
+    if (!introSkipAllowedThisPlayback) return autoplayEnabled ? '第一集不跳过，之后会自动跳过片头和片尾' : '第一集不跳过，之后会自动跳过片头';
+
     const introEnd = resolveIntroEnd(currentVideoTitle, duration);
     const outroRemain = resolveOutroRemain(currentVideoTitle, duration);
     const parts = [];
@@ -127,7 +141,7 @@ function buildIntroSkipHint() {
             ? '片头至 ' + formatIntroTime(introEnd)
             : '片头前 ' + formatIntroTime(introEnd));
     }
-    if (outroRemain && hasNextEpisode()) {
+    if (outroRemain && hasNextEpisode() && autoplayEnabled) {
         parts.push('片尾前 ' + formatIntroTime(outroRemain));
     }
     if (!parts.length) return '本集不跳过';
@@ -171,6 +185,7 @@ function markIntroEnd() {
         return;
     }
     saveIntroEnd(currentVideoTitle, currentTime, 'manual');
+    introSkipDone = true;
     markSeriesIntroSeen(currentVideoTitle);
     updateIntroSkipUi();
     if (typeof showToast === 'function') showToast('已校正片头至 ' + formatIntroTime(currentTime), 'success');
@@ -198,8 +213,12 @@ function markOutroStart() {
 }
 
 function maybeLearnIntroFromSeek(targetTime, fromTime) {
-    if (!isSeriesPlayback()) return;
+    if (!isSeriesPlayback() || !isIntroOutroSkipEnabled()) return;
     if (Date.now() - lastIntroSkipAt < 1500) return;
+    const duration = dp && dp.video ? Number(dp.video.duration) || 0 : 0;
+    if (!(duration >= MIN_DURATION_FOR_INTRO)) return;
+    const marks = readJsonMap(INTRO_MARKS_KEY)[introTitleKey(currentVideoTitle)] || {};
+    if (marks.source === 'manual' && loadSavedIntroEnd(currentVideoTitle)) return;
     const dest = Number(targetTime) || 0;
     const start = Number(fromTime) || 0;
     if (dest < MIN_INTRO_SECONDS || dest > MAX_LEARNED_INTRO_SECONDS) return;
@@ -209,21 +228,30 @@ function maybeLearnIntroFromSeek(targetTime, fromTime) {
     updateIntroSkipUi();
 }
 
+// 续播等程序触发的跳转不参与片头学习
+function noteProgrammaticSeek(time) {
+    programmaticSeekTarget = Number(time) || 0;
+    programmaticSeekAt = Date.now();
+}
+
 function seekPastIntro(introEnd) {
     if (!dp || typeof dp.seek !== 'function') return;
     lastIntroSkipAt = Date.now();
+    introSkipDone = true;
+    noteProgrammaticSeek(introEnd);
     dp.seek(introEnd);
     if (typeof showToast === 'function') showToast('已跳过片头', 'success');
 }
 
 function maybeSkipIntro() {
-    if (!introSkipAllowedThisPlayback) return false;
+    if (!introSkipAllowedThisPlayback || introSkipDone) return false;
     if (!shouldAutoSkipIntro()) return false;
     if (!dp || !dp.video) return false;
     if (typeof isUserSeeking !== 'undefined' && isUserSeeking) return false;
     if (Date.now() - lastIntroSkipAt < 1200) return false;
 
     const duration = Number(dp.video.duration) || 0;
+    if (!(duration > 0)) return false;
     const introEnd = resolveIntroEnd(currentVideoTitle, duration);
     const currentTime = Number(dp.video.currentTime) || 0;
     if (!introEnd) return false;
@@ -231,13 +259,14 @@ function maybeSkipIntro() {
         seekPastIntro(introEnd);
         return true;
     }
+    introSkipDone = true;
     return false;
 }
 
 function maybeSkipOutro() {
     if (outroSkipTriggered) return false;
     if (!introSkipAllowedThisPlayback) return false;
-    if (!isIntroOutroSkipEnabled()) return false;
+    if (!isIntroOutroSkipEnabled() || !autoplayEnabled) return false;
     if (!hasNextEpisode()) return false;
     if (!dp || !dp.video || dp.video.paused) return false;
     if (typeof isUserSeeking !== 'undefined' && isUserSeeking) return false;
@@ -270,7 +299,17 @@ function bindIntroSkipWatcher() {
     });
     dp.video.addEventListener('seeked', function () {
         if (!dp || !dp.video) return;
-        maybeLearnIntroFromSeek(dp.video.currentTime, introSeekFromTime);
+        const time = Number(dp.video.currentTime) || 0;
+        const automatic = programmaticSeekTarget !== null &&
+            (Math.abs(time - programmaticSeekTarget) < 2 || Date.now() - programmaticSeekAt < 1500);
+        if (!automatic) {
+            programmaticSeekTarget = null;
+            // 播放器自身的微小校正不算用户拖动
+            if (Math.abs(time - introSeekFromTime) > 2) {
+                maybeLearnIntroFromSeek(time, introSeekFromTime);
+                if (introSkipAllowedThisPlayback) introSkipDone = true;
+            }
+        }
         lastObservedPlaybackTime = Number(dp.video.currentTime) || lastObservedPlaybackTime;
     });
 }
@@ -278,6 +317,8 @@ function bindIntroSkipWatcher() {
 function applyIntroSkipAfterLoad(resumed) {
     introSkipAllowedThisPlayback = isSeriesPlayback() && hasSeriesIntroBeenSeen(currentVideoTitle);
     outroSkipTriggered = false;
+    introSkipDone = !!resumed;
+    if (!resumed) programmaticSeekTarget = null;
     bindIntroSkipWatcher();
     if (!resumed) maybeSkipIntro();
     if (isSeriesPlayback()) markSeriesIntroSeen(currentVideoTitle);

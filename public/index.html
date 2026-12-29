@@ -13,8 +13,8 @@
     <link rel="apple-touch-icon" href="./image/app-icon.png">
     <link rel="manifest" href="manifest.json">
     
-    <script src="js/theme.js?v=opt1"></script>
-    <link rel="stylesheet" href="css/app.css?v=opt1">
+    <script src="js/theme.js?v=135"></script>
+    <link rel="stylesheet" href="css/app.css?v=135">
     <link rel="stylesheet" href="css/tailwind.css?v=opt1">
 </head>
 <body class="page-bg text-white flex flex-col min-h-screen">
@@ -29,7 +29,7 @@
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
                         <input type="text"
                                id="searchInput"
-                               placeholder="搜索片名、演员、导演"
+                               placeholder="搜索片名"
                                autocomplete="off"
                                aria-label="视频搜索框">
                     </div>
@@ -296,7 +296,7 @@
                     <div class="flex space-x-2 mb-3">
                         <button type="button" data-action="selectAllAPIs" data-checked="true" class="px-2 py-1 bg-[#333] hover:bg-[#444] text-white text-xs rounded">全选</button>
                         <button type="button" data-action="selectAllAPIs" data-checked="false" class="px-2 py-1 bg-[#333] hover:bg-[#444] text-white text-xs rounded">全不选</button>
-                        <button type="button" data-action="selectAllAPIs" data-checked="true" data-normal="true" class="px-2 py-1 bg-[#333] hover:bg-[#444] text-white text-xs rounded">全选普通资源</button>
+                        <button type="button" id="selectNormalApis" data-action="selectAllAPIs" data-checked="true" data-normal="true" class="hidden px-2 py-1 bg-[#333] hover:bg-[#444] text-white text-xs rounded">全选普通资源</button>
                     </div>
                     
                     <!-- API选择区域 - 使用滚动区域 -->
@@ -537,27 +537,27 @@
 
     <!-- 引入纯 JS sha256（HTTP 下依然可用） -->
     <script src="libs/sha256.min.js"></script>
-    <script src="js/version_data.js?v=opt1"></script>
-    <script src="js/config.js?v=opt1"></script>
-    <script src="js/app_utils.js?v=opt1"></script>
-    <script src="js/ui.js?v=opt1"></script>
+    <script src="js/version_data.js?v=135"></script>
+    <script src="js/config.js?v=135"></script>
+    <script src="js/app_utils.js?v=135"></script>
+    <script src="js/ui.js?v=135"></script>
     <script src="js/apiUtils.js?v=opt1"></script>
     <script src="js/apiRequestCore.js?v=opt1"></script>
     <script src="js/app_globals.js?v=opt1"></script>
     <script src="js/app_init.js?v=opt1"></script>
-    <script src="js/api_management.js?v=opt1"></script>
+    <script src="js/api_management.js?v=135"></script>
     <script src="js/app_event_listeners.js?v=opt1"></script>
     <script src="js/search_logic.js?v=opt1"></script>
-    <script src="js/details_modal.js?v=opt1"></script>
-    <script src="js/player_navigation.js?v=opt1"></script>
+    <script src="js/details_modal.js?v=135"></script>
+    <script src="js/player_navigation.js?v=135"></script>
     <script src="js/config_io.js?v=opt1"></script>
     <script src="js/douban_api.js?v=opt1"></script>
     <script src="js/douban_ui.js?v=opt1"></script>
-    <script src="js/douban_logic.js?v=opt1"></script>
+    <script src="js/douban_logic.js?v=135"></script>
     <script src="js/douban_filters.js?v=opt1"></script>
     <script src="js/app_back.js?v=opt1"></script>
-    <script src="js/space_ui.js?v=opt1"></script>
-    <script src="js/app_actions.js?v=opt1"></script>
+    <script src="js/space_ui.js?v=135"></script>
+    <script src="js/app_actions.js?v=135"></script>
 
     <!-- 版本检测脚本 -->
     <script src="js/version-check.js?v=opt1"></script>

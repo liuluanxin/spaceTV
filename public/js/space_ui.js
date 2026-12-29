@@ -135,16 +135,24 @@ function renderLibraryChannelSettings() {
 }
 
 function applyLibraryType(typeName) {
+    const nextType = typeName || '全部';
+    const changed = (window.libraryActiveType || sessionStorage.getItem('libraryActiveType') || '') !== nextType;
     window.libraryJumpChannel = '';
-    window.libraryActiveType = typeName || '全部';
-    const extraChannel = LIBRARY_EXTRA_CHANNELS[typeName];
+    window.libraryActiveType = nextType;
+    const extraChannel = LIBRARY_EXTRA_CHANNELS[nextType];
     const filters = window.currentOldApiFilters;
-    if (typeName === '电视剧' || (extraChannel && extraChannel.kind === 'tv')) {
+    if (nextType === '电视剧' || (extraChannel && extraChannel.kind === 'tv')) {
         filters.selectedContentType = '电视剧';
         filters.selectedTheme = '热门';
     } else {
         filters.selectedContentType = '电影';
-        filters.selectedTheme = libraryBaseTheme(typeName);
+        filters.selectedTheme = libraryBaseTheme(nextType);
+    }
+    if (changed) {
+        filters.selectedRegion = '';
+        filters.selectedYear = '';
+        filters.selectedRating = '';
+        filters.sort = (LIBRARY_DEFAULT_FILTERS && LIBRARY_DEFAULT_FILTERS.sort) || 'recommend';
     }
     window.currentOldApiFilters = normalizeLibraryFilters(filters);
     persistLibraryFilterState();
@@ -287,9 +295,13 @@ function cleanSubscriptionTitle(item) {
 function getSubscriptions() {
     try {
         const items = JSON.parse(localStorage.getItem('videoSubscriptions') || '[]');
-        return Array.isArray(items) ? items.filter(Boolean).map(function (item) {
-            return Object.assign({}, item, { title: cleanSubscriptionTitle(item) });
-        }) : [];
+        if (!Array.isArray(items)) return [];
+        const list = [];
+        items.filter(Boolean).forEach(function (item) {
+            const entry = Object.assign({}, item, { title: cleanSubscriptionTitle(item) });
+            if (!list.some(function (other) { return favoriteItemsMatch(other, entry); })) list.push(entry);
+        });
+        return list;
     } catch (error) {
         return [];
     }
@@ -308,10 +320,13 @@ function getCurrentSubscribeTarget(title) {
     };
 }
 
+// 同一部片换了片源也算同一条追剧
+function subscriptionItemsMatch(left, right) {
+    return favoriteItemsMatch(left, right);
+}
+
 function isSubscribedItem(target) {
-    return getSubscriptions().some(function (item) {
-        return typeof mediaItemsMatch === 'function' ? mediaItemsMatch(item, target) : item.title === (target && target.title);
-    });
+    return getSubscriptions().some(function (item) { return subscriptionItemsMatch(item, target); });
 }
 
 function getCurrentDetailTitle() {
@@ -334,9 +349,7 @@ function toggleCurrentSubscribe() {
     const target = getCurrentSubscribeTarget(title);
     const info = window.currentDetailInfo || {};
     const items = getSubscriptions();
-    const index = items.findIndex(function (item) {
-        return typeof mediaItemsMatch === 'function' ? mediaItemsMatch(item, target) : item.title === title;
-    });
+    const index = items.findIndex(function (item) { return subscriptionItemsMatch(item, target); });
     if (index >= 0) {
         items.splice(index, 1);
         if (typeof showToast === 'function') showToast('已取消追剧', 'info');
@@ -410,8 +423,16 @@ function markSubscriptionSeen() {
     if (!info || !info.episodeCount) return;
     const target = getCurrentSubscribeTarget(info.title);
     const items = getSubscriptions();
-    const item = items.find(function (entry) { return mediaItemsMatch(entry, target); });
+    const item = items.find(function (entry) { return subscriptionItemsMatch(entry, target); });
     if (!item) return;
+    if (!mediaItemsMatch(item, target)) {
+        // 换了片源时沿用原来的追剧片源，只清掉更新提示
+        if (!getSubscriptionNewCount(item)) return;
+        item.seenCount = item.episodeCount;
+        saveSubscriptions(items);
+        renderSubscriptions();
+        return;
+    }
     item.episodeCount = info.episodeCount;
     item.seenCount = info.episodeCount;
     item.remarks = info.remarks || item.remarks || '';
@@ -437,7 +458,7 @@ function renderSubscriptions() {
         const attrs = ' data-title="' + safeTitle + '" data-vod-id="' + escapeHtml(item.vodId || '') + '" data-source-code="' + escapeHtml(item.sourceCode || '') + '"';
         const newCount = getSubscriptionNewCount(item);
         const watchedIndex = findHistoryItemIndex(history, item);
-        const watched = watchedIndex >= 0 ? '看到第' + (Number(history[watchedIndex].episodeIndex || 0) + 1) + '集' : '';
+        const watched = watchedIndex >= 0 ? '看到' + (getHistoryEpisodeLabel(history[watchedIndex]) || '第1集') : '';
         const status = item.remarks || (item.episodeCount ? '共' + item.episodeCount + '集' : '');
         const meta = [status, watched].filter(Boolean).join(' · ') || '点击继续观看';
         const cover = isSafeHttpUrl(item.cover) ? ' data-cover-url="' + escapeHtml(item.cover) + '"' : '';
@@ -465,7 +486,7 @@ function bindSubscribeActions() {
                 sourceCode: deleteBtn.getAttribute('data-source-code') || ''
             };
             saveSubscriptions(getSubscriptions().filter(function (item) {
-                return !(typeof mediaItemsMatch === 'function' ? mediaItemsMatch(item, target) : item.title === target.title);
+                return !subscriptionItemsMatch(item, target);
             }));
             renderSubscriptions();
             return;

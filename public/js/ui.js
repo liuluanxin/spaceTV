@@ -287,6 +287,13 @@ function getViewingHistory() {
     }
 }
 
+function getHistoryEpisodeLabel(item) {
+    if (!item || item.episodeIndex === undefined) return '';
+    const index = Number(item.episodeIndex) || 0;
+    const name = Array.isArray(item.episodeNames) ? item.episodeNames[index] : '';
+    return getEpisodeLabel({ name }, index);
+}
+
 // 加载观看历史并渲染
 function loadViewingHistory() {
     const historyList = document.getElementById('historyList');
@@ -306,8 +313,7 @@ function loadViewingHistory() {
         const safeTitle = escapeHtml(item.title || '');
         const safeSource = item.sourceName ? escapeHtml(item.sourceName) : '未知来源';
             
-        const episodeText = item.episodeIndex !== undefined ? 
-            `第${item.episodeIndex + 1}集` : '';
+        const episodeText = escapeHtml(getHistoryEpisodeLabel(item));
         
         // 格式化进度信息
         let progressHtml = '';
@@ -388,7 +394,9 @@ function renderContinueWatching() {
         const percent = item.playbackPosition && item.duration
             ? Math.min(100, Math.round((item.playbackPosition / item.duration) * 100))
             : 0;
-        const episodeText = item.episodeIndex !== undefined ? `第${item.episodeIndex + 1}集` : '';
+        const episodeText = getHistoryEpisodeLabel(item);
+        const isSeries = Array.isArray(item.episodes) && item.episodes.length > 1;
+        const metaText = (isSeries ? [episodeText, remaining] : [remaining || episodeText]).filter(Boolean).join(' · ');
         return `
             <button type="button" class="continue-card" data-action="play-history" data-history-key="${escapeHtml(historyKey)}">
                 <div class="continue-card-cover">
@@ -400,7 +408,7 @@ function renderContinueWatching() {
                 </div>
                 <div class="continue-card-title">${safeTitle}</div>
                 <div class="continue-card-progress"><span style="width:${percent}%"></span></div>
-                <div class="continue-card-meta">${escapeHtml(remaining || episodeText || '继续播放')}</div>
+                <div class="continue-card-meta">${escapeHtml(metaText || '继续播放')}</div>
             </button>
         `;
     }).join('');
@@ -495,7 +503,12 @@ function syncModalFavoriteButton(title, vodId, sourceCode) {
     if (!btn) return;
     const active = isFavoriteItem(currentFavoriteTarget);
     btn.classList.toggle('is-active', active);
-    btn.textContent = active ? '已收藏' : '收藏';
+    if (btn.classList.contains('player-favorite-btn')) {
+        btn.setAttribute('aria-label', active ? '已收藏' : '收藏');
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    } else {
+        btn.textContent = active ? '已收藏' : '收藏';
+    }
 }
 
 function getCurrentFavoriteInfo() {
@@ -537,7 +550,7 @@ function getFavoriteWatchStatus(item, watched) {
     if (!watched) return '未观看';
     const episodes = Array.isArray(watched.episodes) ? watched.episodes.length : 0;
     const total = Math.max(Number(item.episodeCount) || 0, episodes);
-    if (total > 1) return '看到第' + (Number(watched.episodeIndex || 0) + 1) + '集';
+    if (total > 1) return '看到' + (getHistoryEpisodeLabel(watched) || '第1集');
     const position = Number(watched.playbackPosition) || 0;
     const duration = Number(watched.duration) || 0;
     if (position > 0 && duration > 0) {
@@ -772,6 +785,7 @@ function playFromHistory(url, title, episodeIndex, playbackPosition = 0, history
         localStorage.setItem('currentEpisodes', JSON.stringify(episodesList));
         localStorage.setItem('currentEpisodeNames', JSON.stringify((historyItem && historyItem.episodeNames) || []));
         localStorage.setItem('currentSources', '[]');
+        sessionStorage.setItem('playerFromHistory', '1');
         // 构造带播放进度参数的URL
         const positionParam = playbackPosition > 10 ? `&position=${Math.floor(playbackPosition)}` : '';
         
@@ -1098,6 +1112,9 @@ function restoreHomePageState() {
             if (pageHome) pageHome.classList.remove('hidden');
             if (categoryViewPage) categoryViewPage.classList.add('hidden');
             if (typeof showHomeMainFeed === 'function') showHomeMainFeed();
+            if (typeof renderDoubanTags === 'function' && window.homepageTopNavTags && window.homepageTopNavTags.length) {
+                renderDoubanTags(window.homepageTopNavTags, true);
+            }
 
             const recommendationsContainer = document.getElementById('douban-recommendations-container');
             if (recommendationsContainer && state.homePageHTML) {
@@ -1113,8 +1130,16 @@ function restoreHomePageState() {
                 window.homeFeedToken = (window.homeFeedToken || 0) + 1;
                 window.homeFeedApiMode = 'ready';
                 const pendingSections = Array.from(recommendationsContainer.querySelectorAll('.home-tag-section')).filter(section => !section.querySelector('.cinema-poster-card') && section.textContent.includes('正在加载'));
-                pendingSections.forEach(section => section.remove());
-                if (pendingSections.length) window.homePageCurrentTagIndex = Math.max(0, (window.homePageCurrentTagIndex || 0) - pendingSections.length);
+                pendingSections.forEach(section => {
+                    const more = section.querySelector('[data-home-more]');
+                    const track = section.querySelector('.home-recommend-grid');
+                    const tagConfig = more && (window.homePageActiveTags || []).find(tag => tag.title === more.dataset.homeMore);
+                    if (tagConfig && track && typeof loadHomeSection === 'function') loadHomeSection(tagConfig, track);
+                    else {
+                        section.remove();
+                        window.homePageCurrentTagIndex = Math.max(0, (window.homePageCurrentTagIndex || 0) - 1);
+                    }
+                });
 
                 // Restore spinner if it was there and not "no more"
                 let bottomSpinner = document.getElementById('home-page-bottom-spinner');

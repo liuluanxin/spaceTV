@@ -10,9 +10,9 @@
     <link rel="apple-touch-icon" href="./image/app-icon.png">
     <link rel="manifest" href="manifest.json">
 
-    <script src="js/theme.js?v=opt1"></script>
+    <script src="js/theme.js?v=135"></script>
     <script src="js/wakelock.js?v=opt1"></script>
-    <link rel="stylesheet" href="css/app.css?v=opt1">
+    <link rel="stylesheet" href="css/app.css?v=135">
     <link rel="stylesheet" href="css/tailwind.css?v=opt1">
 </head>
 <body class="player-page">
@@ -30,6 +30,9 @@
             <svg class="w-5 h-5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
             <span class="home-btn-text">上一页</span>
         </a>
+        <button type="button" id="modalFavoriteBtn" data-action="toggleCurrentFavorite" class="player-favorite-btn" aria-label="收藏" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3 10.6 19C5.4 14.4 2 11.3 2 7.5 2 4.4 4.4 2 7.5 2c1.7 0 3.4.8 4.5 2.1C13.1 2.8 14.8 2 16.5 2 19.6 2 22 4.4 22 7.5c0 3.8-3.4 6.9-8.6 11.5L12 20.3z"/></svg>
+        </button>
     </header>
 
     <main class="container mx-auto px-4 py-4 pb-6">
@@ -62,99 +65,37 @@
             </div>
         </div>
 
-        <!-- 集数导航 -->
-        <div class="player-container">
-            <div class="flex justify-between items-center my-4">
-                <button type="button" data-action="playPreviousEpisode" id="prevButton" class="px-4 py-2 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors">
-                    <svg class="w-5 h-5 inline-block" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
-                    </svg>
-                    上一集
-                </button>
-                <span class="text-gray-400" id="episodeInfo">加载中...</span>
-                <button type="button" data-action="playNextEpisode" id="nextButton" class="px-4 py-2 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors">
-                    下一集
-                    <svg class="w-5 h-5 inline-block" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
-                    </svg>
-                </button>
+        <div class="player-container player-tools">
+            <div class="player-tool-row">
+                <button type="button" id="playerSourceBtn" data-action="togglePlayerSources">换源</button>
+                <button type="button" data-action="toggleEpisodeOrder"><span id="orderText">倒序</span></button>
+                <button type="button" id="markIntroBtn" data-action="markIntroEnd" title="如果自动跳过的位置不准，可把当前时间记为片头结束，快捷键 Shift+I" style="display:none;">校正片头</button>
+                <button type="button" id="markOutroBtn" data-action="markOutroStart" title="如果片尾跳转的位置不准，可在片尾开始时点这里，快捷键 Shift+O" style="display:none;">校正片尾</button>
             </div>
-        </div>
-
-        <!-- 添加自动播放开关和排序按钮 -->
-        <div class="player-container mb-2">
-            <div class="flex flex-wrap justify-end items-center gap-2">
-                <!-- 自动连播开关 - 分组到左边 -->
-                <div class="flex items-center gap-1 flex-shrink-0 mr-auto">
-                    <span class="text-gray-400 text-sm whitespace-nowrap">自动连播</span>
-                    <label class="switch">
-                        <input type="checkbox" id="autoplayToggle">
-                        <span class="slider"></span>
-                    </label>
-                    <span id="introSkipToggleWrap" class="flex items-center gap-1 ml-3" style="display:none;">
-                        <span class="text-gray-400 text-sm whitespace-nowrap">跳片头片尾</span>
-                        <label class="switch">
-                            <input type="checkbox" id="introSkipToggle" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </span>
-                </div>
-                
-                <!-- 把各种功能按钮放在右侧 - 在小屏幕上各自占一行 -->
-                <div class="flex flex-wrap justify-end gap-2">
-                    <button type="button" id="playerSourceBtn" data-action="togglePlayerSources" class="px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex-shrink-0">
-                        换源
-                    </button>
-                    <button type="button" id="modalFavoriteBtn" data-action="toggleCurrentFavorite" class="player-favorite-btn px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex-shrink-0">
-                        收藏
-                    </button>
-                    <button type="button" id="markIntroBtn" data-action="markIntroEnd" title="如果自动跳过的位置不准，可把当前时间记为片头结束，快捷键 Shift+I" class="px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex-shrink-0" style="display:none;">
-                        校正片头
-                    </button>
-                    <button type="button" id="markOutroBtn" data-action="markOutroStart" title="如果片尾跳转的位置不准，可在片尾开始时点这里，快捷键 Shift+O" class="px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex-shrink-0" style="display:none;">
-                        校正片尾
-                    </button>
-                    <!-- 倒序排列按钮 -->
-                    <button type="button" data-action="toggleEpisodeOrder" class="px-3 py-1 bg-[#222] hover:bg-[#333] border border-[#333] rounded-lg transition-colors flex items-center space-x-1 flex-shrink-0">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" id="orderIcon" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-11a1 1 0 10-2 0v3.586L7.707 9.293a1 1 0 00-1.414 1.414l3 3a1 1 0 001.414 0l3-3a1 1 0 00-1.414-1.414L11 10.586V7z" clip-rule="evenodd" />
-                        </svg>
-                        <span id="orderText">倒序排列</span>
-                    </button>
-                    
-                    <!-- 复制链接按钮 -->
-                    <button type="button" title="复制播放链接" data-action="copyLinks" class="px-2 py-1 bg-[#222] hover:bg-[#333] border border-[#333] text-white rounded-lg transition">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 012-2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
-                        </svg>
-                    </button>
-                    
-                    <!-- 锁定控制按钮 - 始终显示在最右侧 -->
-                    <button type="button" id="lockToggle" data-action="toggleControlsLock" title="锁定控制" 
-                            class="px-2 py-1 bg-[#222] hover:bg-[#333] border border-[#333] text-white rounded-lg transition flex-shrink-0">
-                        <svg id="lockIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <!-- 默认状态：未锁图标 -->
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                d="M15 11V7a3 3 0 00-6 0v4m-3 4h12v6H6v-6z" />
-                        </svg>
-                    </button>
-                </div>
-            </div>
+            <label id="introSkipToggleWrap" class="player-skip-row" style="display:none;">
+                <span>跳片头片尾</span>
+                <span class="switch">
+                    <input type="checkbox" id="introSkipToggle" checked>
+                    <span class="slider"></span>
+                </span>
+            </label>
             <div id="playerSources" class="player-sources" hidden>
                 <div class="player-sources-title">切换片源</div>
                 <div id="playerSourceList" class="detail-sources"></div>
             </div>
-            <div id="introSkipControls" class="mt-2" style="display:none;">
-                <p id="introSkipHint" class="text-gray-400 text-sm">第一集不跳过，之后会自动跳过片头和片尾</p>
+            <div id="introSkipControls" style="display:none;">
+                <p id="introSkipHint">第一集不跳过，之后会自动跳过片头和片尾</p>
             </div>
         </div>
 
-        <!-- 集数网格 -->
         <div class="player-container">
+            <div class="player-rangebar">
+                <div id="episodeRanges" class="player-ranges" role="tablist" aria-label="集数分段"></div>
+                <span id="episodeInfo">加载中...</span>
+            </div>
             <div class="episode-grid" id="episodesGrid">
-                <div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2" id="episodesList">
-                    <!-- 集数将在这里动态加载 -->
-                    <div class="col-span-full text-center text-gray-400 py-8">加载中...</div>
+                <div class="player-episode-grid" id="episodesList">
+                    <div class="player-episode-empty">加载中...</div>
                 </div>
             </div>
         </div>
@@ -191,22 +132,22 @@
     <script src="libs/hls.min.js" crossorigin="anonymous"></script>
     <script src="libs/DPlayer.min.js" crossorigin="anonymous"></script>
 
-    <script src="js/version_data.js?v=opt1"></script>
-    <script src="js/config.js?v=opt1"></script>
-    <script src="js/app_utils.js?v=opt1"></script>
-    <script src="js/ui.js?v=opt1"></script>
+    <script src="js/version_data.js?v=135"></script>
+    <script src="js/config.js?v=135"></script>
+    <script src="js/app_utils.js?v=135"></script>
+    <script src="js/ui.js?v=135"></script>
     <script src="js/apiUtils.js?v=opt1"></script>
     <script src="js/apiRequestCore.js?v=opt1"></script>
 
     <!-- Refactored Player Scripts -->
     <script src="js/player_vars.js?v=opt1"></script>
-    <script src="js/player_ui_helpers.js?v=opt1"></script>
+    <script src="js/player_ui_helpers.js?v=135"></script>
     <script src="js/player_utils.js?v=opt1"></script>
-    <script src="js/player_intro_skip.js?v=opt1"></script>
-    <script src="js/player_dplayer_handler.js?v=opt1"></script>
-    <script src="js/player_sources.js?v=opt1"></script>
-    <script src="js/player_core_logic.js?v=opt1"></script>
-    <script src="js/app_actions.js?v=opt1"></script>
+    <script src="js/player_intro_skip.js?v=135"></script>
+    <script src="js/player_dplayer_handler.js?v=135"></script>
+    <script src="js/player_sources.js?v=135"></script>
+    <script src="js/player_core_logic.js?v=135"></script>
+    <script src="js/app_actions.js?v=135"></script>
 
     <script>
         function goHomeAndClosePlayer(event) {

@@ -283,73 +283,8 @@ async function loadNextBatchOfHomePageTags() {
         } else {
             recommendationsContainer.appendChild(section);
         }
-        carouselTrack.innerHTML = `<div class="text-gray-400 p-4">正在加载 ${tagConfig.title}...</div>`;
-
-        let data;
-        const dayIndex = getHomeDayIndex();
-        const itemsPerTag = window.homePageItemsPerTag;
-
-        try {
-        if (tagConfig.shortDrama) {
-            const pool = await fetchShortDramas(0);
-            data = { subjects: pickDailySubjects(pool.subjects, itemsPerTag, tagConfig.title, dayIndex), error: pool.error };
-        } else if (tagConfig.collection) {
-            let pool = await fetchDoubanCollection(tagConfig.collection, 0, 30);
-            if (!(pool && pool.subjects && pool.subjects.length) && tagConfig.apiParams) {
-                pool = await fetchNewDoubanSearch({ ...tagConfig.apiParams, start: '0' });
-            }
-            data = { subjects: pickDailySubjects(pool && pool.subjects, itemsPerTag, tagConfig.title, dayIndex), error: pool && pool.error };
-        } else {
-            let oldApiType = tagConfig.type;
-            let oldApiTag = tagConfig.apiTag;
-            let oldApiSort = tagConfig.apiSort;
-
-            if (tagConfig.useNewApi && tagConfig.apiParams) {
-                const typeHint = tagConfig.typeForCatView || tagConfig.apiParams.tags;
-                oldApiType = ['电视剧', '综艺'].includes(typeHint) ? 'tv' : 'movie';
-                oldApiTag = tagConfig.apiParams.genres || tagConfig.apiParams.countries || tagConfig.apiParams.tags || tagConfig.title;
-                const sortMap = { 'T': 'recommend', 'R': 'time', 'S': 'rank' };
-                const newApiSortParam = tagConfig.apiParams.sort || tagConfig.apiSort;
-                oldApiSort = sortMap[newApiSortParam] || (['recommend', 'time', 'rank'].includes(newApiSortParam) ? newApiSortParam : 'recommend');
-            }
-
-            if (oldApiType !== 'movie' && oldApiType !== 'tv') oldApiType = ['电视剧', '综艺'].includes(oldApiType) ? 'tv' : 'movie';
-            const fetchPool = (type, poolSize) => fetchHomeSectionPool(type, oldApiTag, oldApiSort, poolSize);
-            if (tagConfig.title === '热门推荐' || tagConfig.title === '最新上线') {
-                const [movies, shows] = await Promise.all([fetchPool('movie', 30), fetchPool('tv', 30)]);
-                data = {
-                    subjects: mixDailySubjects(movies && movies.subjects, shows && shows.subjects, itemsPerTag, tagConfig.title, dayIndex),
-                    error: (movies && movies.error) || (shows && shows.error)
-                };
-            } else {
-                const poolSize = oldApiSort === 'time' ? 24 : 36;
-                data = await fetchPool(oldApiType, poolSize);
-                if (data && Array.isArray(data.subjects)) {
-                    data = { ...data, subjects: pickDailySubjects(data.subjects, itemsPerTag, tagConfig.title, dayIndex) };
-                }
-            }
-        }
-        
-        } catch (error) {
-            data = { subjects: [], error };
-        }
+        await loadHomeSection(tagConfig, carouselTrack, feedToken);
         if (feedToken !== window.homeFeedToken) return;
-        try {
-            if (data && data.subjects && data.subjects.length > 0) {
-                renderDoubanCardsAsCarousel(data, carouselTrack);
-                const hero = tagConfig.shortDrama ? null : document.getElementById('home-hero');
-                if (hero && hero.querySelector('.cinema-hero-placeholder') && typeof renderHomeHeroCarousel === 'function') {
-                    renderHomeHeroCarousel(data.subjects, tagConfig.title);
-                }
-            } else {
-                carouselTrack.innerHTML = data && data.error
-                    ? '<div class="col-span-full list-status">加载失败 <button type="button" data-home-retry>重试</button></div>'
-                    : `<div class="text-gray-400 p-4">${tagConfig.title}: 暂无内容</div>`;
-            }
-        } catch (error) {
-            console.error(`处理豆瓣首页数据失败 (Title: ${tagConfig.title}):`, error);
-            carouselTrack.innerHTML = '<div class="col-span-full list-status">加载失败 <button type="button" data-home-retry>重试</button></div>';
-        }
     } // End for loop
     if (window.homePageCurrentTagIndex >= window.homePageActiveTags.length) window.noMoreHomePageTags = true;
     
@@ -379,6 +314,75 @@ async function loadNextBatchOfHomePageTags() {
             loadNextBatchOfHomePageTags();
         }
     }, 100); // 100ms delay should be enough for rendering
+}
+
+async function loadHomeSection(tagConfig, carouselTrack, feedToken = window.homeFeedToken) {
+    carouselTrack.innerHTML = `<div class="text-gray-400 p-4">正在加载 ${tagConfig.title}...</div>`;
+    let data;
+    const dayIndex = getHomeDayIndex();
+    const itemsPerTag = window.homePageItemsPerTag;
+
+    try {
+    if (tagConfig.shortDrama) {
+        const pool = await fetchShortDramas(0);
+        data = { subjects: pickDailySubjects(pool.subjects, itemsPerTag, tagConfig.title, dayIndex), error: pool.error };
+    } else if (tagConfig.collection) {
+        let pool = await fetchDoubanCollection(tagConfig.collection, 0, 30);
+        if (!(pool && pool.subjects && pool.subjects.length) && tagConfig.apiParams) {
+            pool = await fetchNewDoubanSearch({ ...tagConfig.apiParams, start: '0' });
+        }
+        data = { subjects: pickDailySubjects(pool && pool.subjects, itemsPerTag, tagConfig.title, dayIndex), error: pool && pool.error };
+    } else {
+        let oldApiType = tagConfig.type;
+        let oldApiTag = tagConfig.apiTag;
+        let oldApiSort = tagConfig.apiSort;
+
+        if (tagConfig.useNewApi && tagConfig.apiParams) {
+            const typeHint = tagConfig.typeForCatView || tagConfig.apiParams.tags;
+            oldApiType = ['电视剧', '综艺'].includes(typeHint) ? 'tv' : 'movie';
+            oldApiTag = tagConfig.apiParams.genres || tagConfig.apiParams.countries || tagConfig.apiParams.tags || tagConfig.title;
+            const sortMap = { 'T': 'recommend', 'R': 'time', 'S': 'rank' };
+            const newApiSortParam = tagConfig.apiParams.sort || tagConfig.apiSort;
+            oldApiSort = sortMap[newApiSortParam] || (['recommend', 'time', 'rank'].includes(newApiSortParam) ? newApiSortParam : 'recommend');
+        }
+
+        if (oldApiType !== 'movie' && oldApiType !== 'tv') oldApiType = ['电视剧', '综艺'].includes(oldApiType) ? 'tv' : 'movie';
+        const fetchPool = (type, poolSize) => fetchHomeSectionPool(type, oldApiTag, oldApiSort, poolSize);
+        if (tagConfig.title === '热门推荐' || tagConfig.title === '最新上线') {
+            const [movies, shows] = await Promise.all([fetchPool('movie', 30), fetchPool('tv', 30)]);
+            data = {
+                subjects: mixDailySubjects(movies && movies.subjects, shows && shows.subjects, itemsPerTag, tagConfig.title, dayIndex),
+                error: (movies && movies.error) || (shows && shows.error)
+            };
+        } else {
+            const poolSize = oldApiSort === 'time' ? 24 : 36;
+            data = await fetchPool(oldApiType, poolSize);
+            if (data && Array.isArray(data.subjects)) {
+                data = { ...data, subjects: pickDailySubjects(data.subjects, itemsPerTag, tagConfig.title, dayIndex) };
+            }
+        }
+    }
+    
+    } catch (error) {
+        data = { subjects: [], error };
+    }
+    if (feedToken !== window.homeFeedToken) return;
+    try {
+        if (data && data.subjects && data.subjects.length > 0) {
+            renderDoubanCardsAsCarousel(data, carouselTrack);
+            const hero = tagConfig.shortDrama ? null : document.getElementById('home-hero');
+            if (hero && hero.querySelector('.cinema-hero-placeholder') && typeof renderHomeHeroCarousel === 'function') {
+                renderHomeHeroCarousel(data.subjects, tagConfig.title);
+            }
+        } else {
+            carouselTrack.innerHTML = data && data.error
+                ? '<div class="col-span-full list-status">加载失败 <button type="button" data-home-retry>重试</button></div>'
+                : `<div class="text-gray-400 p-4">${tagConfig.title}: 暂无内容</div>`;
+        }
+    } catch (error) {
+        console.error(`处理豆瓣首页数据失败 (Title: ${tagConfig.title}):`, error);
+        carouselTrack.innerHTML = '<div class="col-span-full list-status">加载失败 <button type="button" data-home-retry>重试</button></div>';
+    }
 }
 
 function openHomeSectionInLibrary(tagConfig) {
@@ -430,8 +434,14 @@ function openHomeSectionInLibrary(tagConfig) {
 }
 
 document.addEventListener('click', function (event) {
-    if (event.target.closest && event.target.closest('[data-home-retry]')) {
-        initHomePageDoubanContent();
+    const retry = event.target.closest && event.target.closest('[data-home-retry]');
+    if (retry) {
+        const section = retry.closest('.home-tag-section');
+        const more = section && section.querySelector('[data-home-more]');
+        const track = section && section.querySelector('.home-recommend-grid');
+        const tagConfig = more && (window.homePageActiveTags || []).find(tag => tag.title === more.dataset.homeMore);
+        if (tagConfig && track) loadHomeSection(tagConfig, track);
+        else initHomePageDoubanContent();
         return;
     }
     if (event.target.closest && event.target.closest('[data-channel-retry]')) {
@@ -579,6 +589,8 @@ function initDouban(options = {}) {
     if (isFirstLoadOrForceMain) {
         if (typeof showHomeMainFeed === 'function') showHomeMainFeed();
         initHomePageDoubanContent();
+    } else if (!document.getElementById('page-home') || document.getElementById('page-home').classList.contains('hidden')) {
+        // 当前在其他页面时保持不动，回到首页时再按保存的状态恢复
     } else if (window.doubanCurrentTag && window.doubanCurrentTag !== '__HOME__' && window.doubanCurrentTag !== '首页') {
         const activeTagConfig = (window.homepageTopNavTags || []).find(tag => tag.title === window.doubanCurrentTag);
         if (activeTagConfig && typeof openHomeChannel === 'function') {
@@ -603,6 +615,7 @@ function isHomeChannelVisible() {
 function showHomeMainFeed() {
     window.homeChannelOpen = false;
     window.doubanCurrentTag = '__HOME__';
+    sessionStorage.setItem('doubanState', JSON.stringify({ doubanType: window.doubanMovieTvCurrentSwitch, selectedTag: '__HOME__' }));
     const mainFeed = document.getElementById('home-main-feed');
     const channelFeed = document.getElementById('home-channel-feed');
     if (mainFeed) mainFeed.classList.remove('hidden');

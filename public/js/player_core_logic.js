@@ -36,21 +36,13 @@ function initializePageContent() {
     currentVideoTitle = title || localStorage.getItem('currentVideoTitle') || '未知视频';
     currentEpisodeIndex = index;
     
-    autoplayEnabled = localStorage.getItem('autoplayEnabled') !== 'false';
-    const autoplayToggleElement = document.getElementById('autoplayToggle');
-    if (autoplayToggleElement) autoplayToggleElement.checked = autoplayEnabled;
+    autoplayEnabled = true;
+    localStorage.setItem('autoplayEnabled', 'true');
     
     adFilteringEnabled = localStorage.getItem(PLAYER_CONFIG.adFilteringStorage) !== 'false';
     
     const retryBtn = document.getElementById('retryPlaybackBtn');
     if (retryBtn) retryBtn.addEventListener('click', retryPlayback);
-
-    if (autoplayToggleElement) {
-        autoplayToggleElement.addEventListener('change', function(e) {
-            autoplayEnabled = e.target.checked;
-            localStorage.setItem('autoplayEnabled', autoplayEnabled);
-        });
-    }
     
     try {
         currentEpisodes = episodesListParam ? JSON.parse(decodeURIComponent(episodesListParam)) : JSON.parse(localStorage.getItem('currentEpisodes') || '[]');
@@ -191,6 +183,6 @@ function toggleEpisodeOrder() {
     // Assumes renderEpisodes, updateOrderButton are global or imported
     episodesReversed = !episodesReversed;
     localStorage.setItem('episodesReversed', episodesReversed);
-    if(typeof renderEpisodes === 'function') renderEpisodes();
+    if(typeof renderEpisodes === 'function') renderEpisodes(false);
     if(typeof updateOrderButton === 'function') updateOrderButton();
 }

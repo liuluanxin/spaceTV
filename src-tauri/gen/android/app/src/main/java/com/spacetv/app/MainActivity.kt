@@ -230,7 +230,7 @@ class MainActivity : TauriActivity() {
 
   @Suppress("DEPRECATION")
   private fun applySystemBarColors() {
-    val color = if (lightTheme) Color.rgb(242, 242, 244) else Color.rgb(18, 18, 20)
+    val color = if (lightTheme) Color.rgb(239, 234, 227) else Color.rgb(18, 18, 20)
     window.statusBarColor = color
     window.navigationBarColor = if (lightTheme && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) Color.BLACK else color
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
