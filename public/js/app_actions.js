@@ -75,6 +75,10 @@
             callGlobal('selectEpisodeRange', [Number(actionEl.getAttribute('data-start') || 1)]);
             return true;
         }
+        if (action === 'chooseCastDevice') {
+            callGlobal('chooseCastDevice', [actionEl.getAttribute('data-cast-id') || '']);
+            return true;
+        }
         if (action === 'playEpisode') {
             callGlobal('playEpisode', [Number(actionEl.getAttribute('data-index') || 0)]);
             return true;

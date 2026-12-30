@@ -26,6 +26,15 @@ class MainActivity : TauriActivity() {
   private var playbackPortrait = false
   private var handlingBack = false
   private var lightTheme = false
+  private var castWebView: WebView? = null
+  private val dlnaCast by lazy {
+    DlnaCast(this) { payload ->
+      runOnUiThread {
+        val quoted = org.json.JSONObject.quote(payload)
+        castWebView?.evaluateJavascript("window.onCastNative && window.onCastNative($quoted)", null)
+      }
+    }
+  }
   private var pendingExport: String? = null
   private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
     val content = pendingExport
@@ -40,6 +49,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    castWebView = webView
     webView.addJavascriptInterface(NativeBridge(), "SpaceTVNative")
   }
 
@@ -88,6 +98,49 @@ class MainActivity : TauriActivity() {
         applySystemBarsForCurrentMode()
       }
     }
+
+    @JavascriptInterface
+    fun castAvailable(): Boolean = true
+
+    @JavascriptInterface
+    fun startCastDiscovery() {
+      dlnaCast.startDiscovery()
+    }
+
+    @JavascriptInterface
+    fun stopCastDiscovery() {
+      dlnaCast.stopDiscovery()
+    }
+
+    @JavascriptInterface
+    fun castPlay(deviceId: String, url: String, title: String, position: Int): Boolean {
+      return dlnaCast.play(deviceId, url, title, position)
+    }
+
+    @JavascriptInterface
+    fun castPause() {
+      dlnaCast.pause()
+    }
+
+    @JavascriptInterface
+    fun castResume() {
+      dlnaCast.resume()
+    }
+
+    @JavascriptInterface
+    fun castSeek(seconds: Int) {
+      dlnaCast.seek(seconds)
+    }
+
+    @JavascriptInterface
+    fun castStop() {
+      dlnaCast.stop()
+    }
+
+    @JavascriptInterface
+    fun castStatus(): String {
+      return dlnaCast.statusJson()
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,6 +180,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    dlnaCast.release()
     if (playbackLandscape || playbackPortrait) {
       playbackLandscape = false
       playbackPortrait = false

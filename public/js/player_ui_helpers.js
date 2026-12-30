@@ -90,6 +90,7 @@ function renderEpisodeRanges(total) {
         return;
     }
     ranges.hidden = false;
+    bindEpisodeRangeScroll(ranges);
     let html = '';
     for (let start = 1; start <= total; start += EPISODE_RANGE_SIZE) {
         const end = Math.min(total, start + EPISODE_RANGE_SIZE - 1);
@@ -97,6 +98,64 @@ function renderEpisodeRanges(total) {
         html += `<button type="button" role="tab" data-action="selectEpisodeRange" data-start="${start}" aria-selected="${selected ? 'true' : 'false'}">${start}-${end}</button>`;
     }
     ranges.innerHTML = html;
+    const selectedButton = ranges.querySelector('[aria-selected="true"]');
+    if (selectedButton) selectedButton.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+}
+
+function bindEpisodeRangeScroll(ranges) {
+    if (ranges.dataset.scrollBound === '1') return;
+    ranges.dataset.scrollBound = '1';
+    ranges.addEventListener('wheel', (event) => {
+        if (ranges.scrollWidth <= ranges.clientWidth) return;
+        if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+        ranges.scrollLeft += event.deltaY;
+        event.preventDefault();
+    }, { passive: false });
+
+    let drag = null;
+    let suppressClick = false;
+    ranges.addEventListener('pointerdown', (event) => {
+        suppressClick = false;
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        if (ranges.scrollWidth <= ranges.clientWidth) return;
+        drag = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            left: ranges.scrollLeft,
+            moved: false,
+            vertical: false
+        };
+    });
+    window.addEventListener('pointermove', (event) => {
+        if (!drag || event.pointerId !== drag.id || drag.vertical) return;
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (!drag.moved) {
+            if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+                drag.vertical = true;
+                return;
+            }
+            if (Math.abs(dx) < 6) return;
+            drag.moved = true;
+        }
+        ranges.scrollLeft = drag.left - dx;
+        event.preventDefault();
+    });
+    const endDrag = (event) => {
+        if (!drag || (event && event.pointerId !== drag.id)) return;
+        suppressClick = drag.moved;
+        drag = null;
+    };
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    ranges.addEventListener('click', (event) => {
+        if (!suppressClick) return;
+        suppressClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+    }, true);
+    ranges.addEventListener('dragstart', (event) => event.preventDefault());
 }
 
 function renderEpisodes(followCurrent) {

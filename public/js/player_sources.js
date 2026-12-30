@@ -179,6 +179,42 @@ async function refreshPlayerEpisodes() {
     } catch (e) { /* keep the saved list */ }
 }
 
+function plainPlayerText(value) {
+    if (!value) return '';
+    const doc = new DOMParser().parseFromString(String(value), 'text/html');
+    let text = doc.body.textContent || '';
+    if (/&[a-z#0-9]+;/i.test(text)) text = new DOMParser().parseFromString(text, 'text/html').body.textContent || '';
+    return text.replace(/\s+/g, ' ').trim();
+}
+
+function togglePlayerSynopsis() {
+    const text = document.querySelector('#playerSynopsis .detail-synopsis');
+    if (text) text.classList.toggle('is-open');
+}
+
+async function loadPlayerSynopsis() {
+    const box = document.getElementById('playerSynopsis');
+    const text = box && box.querySelector('.detail-synopsis');
+    if (!box || !text) return;
+    const current = getCurrentPlayerSource();
+    const site = getPlayerSourceSite(current.sourceCode);
+    if (!current.vodId || !site) {
+        box.hidden = true;
+        return;
+    }
+    const url = (site.detail || site.api) + API_CONFIG.detail.path + encodeURIComponent(current.vodId);
+    try {
+        const data = await fetchPlayerSourceJson(url, 15);
+        const video = data && data.list && data.list[0];
+        const synopsis = plainPlayerText(video && (video.vod_content || video.vod_blurb));
+        text.textContent = synopsis || '暂无简介';
+        text.classList.remove('is-open');
+        box.hidden = false;
+    } catch (error) {
+        box.hidden = true;
+    }
+}
+
 function initPlayerSources() {
     const current = getCurrentPlayerSource();
     playerSources = readStoredList('currentSources').filter(source => source && source.vodId && getPlayerSourceSite(source.sourceCode));

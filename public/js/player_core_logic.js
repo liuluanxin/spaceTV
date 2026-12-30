@@ -87,6 +87,7 @@ function initializePageContent() {
         if (document.visibilityState === 'hidden') saveCurrentProgress();
     });
     initPlayerSources();
+    if (typeof loadPlayerSynopsis === 'function') loadPlayerSynopsis();
 }
 
 function getResumePosition() {
@@ -145,6 +146,7 @@ function playEpisode(index, resumeAt = 0) {
     if (currentHls && typeof currentHls.destroy === 'function') { currentHls.destroy(); currentHls = null; }
     
     if(typeof initPlayer === 'function') initPlayer(urlToPlay, currentSourceCode);
+    if (typeof recastCurrentEpisode === 'function') recastCurrentEpisode();
     
     if(typeof updateEpisodeInfo === 'function') updateEpisodeInfo();
     if(typeof updateButtonStates === 'function') updateButtonStates();

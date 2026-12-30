@@ -2634,6 +2634,14 @@ html[data-theme="light"] #homeSectionSettings .home-section-toggle:checked + .to
     font-size: 15px;
     color: var(--g-ink);
 }
+:root[data-theme] body.player-page .player-synopsis {
+    margin: 0 0 4px;
+    color: var(--g-sub);
+    font-size: 13px;
+    line-height: 1.6;
+}
+:root[data-theme] body.player-page .player-synopsis[hidden] { display: none; }
+:root[data-theme] body.player-page .player-synopsis .detail-synopsis { margin: 0; }
 :root[data-theme] body.player-page .player-rangebar {
     display: flex;
     align-items: center;
@@ -2641,14 +2649,30 @@ html[data-theme="light"] #homeSectionSettings .home-section-toggle:checked + .to
     gap: 8px;
     margin-top: 16px;
 }
-:root[data-theme] body.player-page .player-ranges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+:root[data-theme] body.player-page .player-ranges {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    touch-action: pan-y;
+    user-select: none;
+    -webkit-user-select: none;
+}
+:root[data-theme] body.player-page .player-ranges::-webkit-scrollbar { display: none; }
 :root[data-theme] body.player-page .player-ranges[hidden] { display: none; }
+:root[data-theme] body.player-page .player-ranges button { flex: none; }
 :root[data-theme] body.player-page .player-ranges button[aria-selected="true"] {
     background: var(--g-accent) !important;
     border-color: transparent !important;
     color: var(--g-on) !important;
 }
-:root[data-theme] body.player-page #episodeInfo { flex: none; margin-left: auto; color: var(--g-sub); font-size: 14px; line-height: 36px; }
+:root[data-theme] body.player-page #episodeInfo { flex: none; margin-left: auto; white-space: nowrap; color: var(--g-sub); font-size: 14px; line-height: 36px; }
 :root[data-theme] body.player-page .player-episode-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
 :root[data-theme] body.player-page .player-episode-empty { grid-column: 1 / -1; padding: 24px 0; text-align: center; color: var(--g-sub); font-size: 14px; }
 :root[data-theme] body.player-page #episodesList .episode-btn { min-height: 42px; font-size: 15px; }
@@ -2703,6 +2727,89 @@ html[data-theme="light"] #homeSectionSettings .home-section-toggle:checked + .to
 :root[data-theme] body #playerSourceList { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
 :root[data-theme] body.player-page .player-container:not(#playerContainer) #playerSourceList button.is-on { background: var(--g-accent) !important; border-color: transparent !important; color: var(--g-on) !important; }
 :root[data-theme] body .player-source-status { font-size: 12px; color: var(--g-sub); }
+:root[data-theme] body .player-cast { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--g-line); }
+:root[data-theme] body .player-cast[hidden] { display: none; }
+:root[data-theme] body .player-cast-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--g-ink); }
+:root[data-theme] body .player-cast p { margin: 0 0 8px; font-size: 13px; color: var(--g-sub); }
+:root[data-theme] body .player-cast-list,
+:root[data-theme] body .player-cast-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+:root[data-theme] body .player-cast-controls[hidden] { display: none; }
+:root[data-theme] body .player-cast-overlay {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    left: auto;
+    z-index: 6;
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(30, 30, 30, 0.45);
+    color: #fff;
+    transition: opacity 0.3s ease;
+}
+:root[data-theme] body .player-cast-overlay svg {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+:root[data-theme] body .player-cast-overlay.is-on { background: rgba(255, 255, 255, 0.9); color: #121214; }
+#playerContainer .relative:has(#player.dplayer-hide-controller) .player-cast-overlay,
+#playerContainer .relative:has(#player .dplayer-hide-controller) .player-cast-overlay {
+    opacity: 0;
+    pointer-events: none;
+}
+@media (min-width: 900px) {
+    body:not(.player-phone-playback) #playerContainer .relative:has(#player.dplayer-playing) > .player-cast-overlay {
+        opacity: 0;
+        pointer-events: none;
+    }
+    body:not(.player-phone-playback) #playerContainer .relative:hover:has(#player.dplayer-playing) > .player-cast-overlay {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}
+:root[data-theme] body .player-cast-banner {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 56px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 14px;
+    background: rgba(18, 18, 20, 0.78);
+    color: #fff;
+    font-size: 13px;
+}
+:root[data-theme] body .player-cast-banner[hidden] { display: none; }
+:root[data-theme] body .player-cast-banner button { min-height: 28px; padding: 2px 10px; border-radius: 14px; }
+body.controls-locked .player-cast-overlay,
+body.controls-locked .player-cast-banner { display: none; }
+body.dplayer-custom-fullscreen-mode .player-cast {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 16px;
+    z-index: 30;
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--g-edge);
+    border-radius: 16px;
+    background: var(--g-surface);
+}
 :root[data-theme] body .app-update-btn { margin-left: 8px; padding: 2px 10px; border-radius: 999px; background: var(--g-accent); color: var(--g-on); font-size: 12px; }
 
 @media (min-width: 900px) {

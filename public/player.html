@@ -10,9 +10,9 @@
     <link rel="apple-touch-icon" href="./image/app-icon.png">
     <link rel="manifest" href="manifest.json">
 
-    <script src="js/theme.js?v=135"></script>
+    <script src="js/theme.js?v=136"></script>
     <script src="js/wakelock.js?v=opt1"></script>
-    <link rel="stylesheet" href="css/app.css?v=135">
+    <link rel="stylesheet" href="css/app.css?v=136">
     <link rel="stylesheet" href="css/tailwind.css?v=opt1">
 </head>
 <body class="player-page">
@@ -41,6 +41,13 @@
             <div class="relative">
                 <div id="player"></div>
                 <div id="seekSwipeHint" class="seek-swipe-hint" aria-live="polite"></div>
+                <button type="button" id="playerCastOverlayBtn" class="player-cast-overlay" data-action="openPlayerCast" aria-label="投屏">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18H5.5A2.5 2.5 0 0 1 3 15.5v-8A2.5 2.5 0 0 1 5.5 5h13A2.5 2.5 0 0 1 21 7.5v8A2.5 2.5 0 0 1 18.5 18H13"/><path d="M3 14.2a5.2 5.2 0 0 1 5.2 5.2"/><path d="M3 17.1a2.3 2.3 0 0 1 2.3 2.3"/><path d="M3.2 20.2h.01"/></svg>
+                </button>
+                <div id="playerCastBanner" class="player-cast-banner" hidden>
+                    <span id="playerCastBannerText"></span>
+                    <button type="button" data-action="stopPlayerCast">停止</button>
+                </div>
                 <button type="button" id="fullscreenLockBtn" class="fullscreen-lock-btn" data-action="toggleControlsLock" aria-label="锁定控制">
                     <svg id="fullscreenLockIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M13.5 10.5V6.75a4.5 4.5 0 119 0v3.75M3.75 21.75h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H3.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" transform="translate(-1.5 0)"></path>
@@ -79,6 +86,18 @@
                     <span class="slider"></span>
                 </span>
             </label>
+            <div id="playerCastPanel" class="player-cast" hidden>
+                <div class="player-cast-head">
+                    <strong>投屏</strong>
+                    <button type="button" data-action="closePlayerCast">关闭</button>
+                </div>
+                <p id="playerCastStatus">正在查找同一网络下的电视...</p>
+                <div id="playerCastList" class="player-cast-list"></div>
+                <div id="playerCastControls" class="player-cast-controls" hidden>
+                    <button type="button" id="playerCastPauseBtn" data-action="togglePlayerCastPause">暂停</button>
+                    <button type="button" data-action="stopPlayerCast">停止投屏</button>
+                </div>
+            </div>
             <div id="playerSources" class="player-sources" hidden>
                 <div class="player-sources-title">切换片源</div>
                 <div id="playerSourceList" class="detail-sources"></div>
@@ -89,6 +108,9 @@
         </div>
 
         <div class="player-container">
+            <div id="playerSynopsis" class="player-synopsis" hidden>
+                <p class="detail-synopsis" data-action="togglePlayerSynopsis"></p>
+            </div>
             <div class="player-rangebar">
                 <div id="episodeRanges" class="player-ranges" role="tablist" aria-label="集数分段"></div>
                 <span id="episodeInfo">加载中...</span>
@@ -132,22 +154,23 @@
     <script src="libs/hls.min.js" crossorigin="anonymous"></script>
     <script src="libs/DPlayer.min.js" crossorigin="anonymous"></script>
 
-    <script src="js/version_data.js?v=135"></script>
-    <script src="js/config.js?v=135"></script>
-    <script src="js/app_utils.js?v=135"></script>
-    <script src="js/ui.js?v=135"></script>
+    <script src="js/version_data.js?v=136"></script>
+    <script src="js/config.js?v=136"></script>
+    <script src="js/app_utils.js?v=136"></script>
+    <script src="js/ui.js?v=136"></script>
     <script src="js/apiUtils.js?v=opt1"></script>
     <script src="js/apiRequestCore.js?v=opt1"></script>
 
     <!-- Refactored Player Scripts -->
     <script src="js/player_vars.js?v=opt1"></script>
-    <script src="js/player_ui_helpers.js?v=135"></script>
+    <script src="js/player_ui_helpers.js?v=136"></script>
     <script src="js/player_utils.js?v=opt1"></script>
-    <script src="js/player_intro_skip.js?v=135"></script>
-    <script src="js/player_dplayer_handler.js?v=135"></script>
-    <script src="js/player_sources.js?v=135"></script>
-    <script src="js/player_core_logic.js?v=135"></script>
-    <script src="js/app_actions.js?v=135"></script>
+    <script src="js/player_intro_skip.js?v=136"></script>
+    <script src="js/player_dplayer_handler.js?v=136"></script>
+    <script src="js/player_sources.js?v=136"></script>
+    <script src="js/player_cast.js?v=136"></script>
+    <script src="js/player_core_logic.js?v=136"></script>
+    <script src="js/app_actions.js?v=136"></script>
 
     <script>
         function goHomeAndClosePlayer(event) {
@@ -191,6 +214,7 @@
             if (typeof window.exitPlaybackFullscreen === 'function' && window.exitPlaybackFullscreen()) {
                 return true;
             }
+            if (typeof closePlayerCast === 'function' && closePlayerCast()) return true;
             if (typeof closePlayerSources === 'function' && closePlayerSources()) return true;
             goBack();
             return true;
